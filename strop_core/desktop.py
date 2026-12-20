@@ -5,6 +5,7 @@ Desktop environment and compositor helpers for Strop (KDE Plasma, GNOME, Wayland
 import json
 import os
 import tempfile
+import uuid
 from typing import Callable, Mapping, Optional
 
 from strop_core.logger import get_logger
@@ -88,7 +89,7 @@ for (var i = 0; i < clients.length; i++) {{
             tf.write(script_body)
             tmp_path = tf.name
 
-        plugin_name = f"strop_hud_pin_{os.getpid()}"
+        plugin_name = f"strop_hud_pin_{os.getpid()}_{uuid.uuid4().hex[:8]}"
         load_res = bus.call_sync(
             "org.kde.KWin",
             "/Scripting",
@@ -104,19 +105,28 @@ for (var i = 0; i < clients.length; i++) {{
         if script_id < 0:
             return False
 
-        script_path = f"/Scripting/Script{script_id}"
         try:
-            bus.call_sync(
-                "org.kde.KWin",
-                script_path,
-                "org.kde.kwin.Script",
-                "run",
-                None,
-                None,
-                Gio.DBusCallFlags.NONE,
-                1500,
-                None,
-            )
+            ran = False
+            last_err = None
+            for script_path in (f"/Scripting/Script{script_id}", f"/{script_id}"):
+                try:
+                    bus.call_sync(
+                        "org.kde.KWin",
+                        script_path,
+                        "org.kde.kwin.Script",
+                        "run",
+                        None,
+                        None,
+                        Gio.DBusCallFlags.NONE,
+                        1500,
+                        None,
+                    )
+                    ran = True
+                    break
+                except GLib.Error as err:
+                    last_err = err
+            if not ran and last_err is not None:
+                raise last_err
         finally:
             try:
                 bus.call_sync(

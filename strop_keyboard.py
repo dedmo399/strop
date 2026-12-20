@@ -74,29 +74,31 @@ class KeyboardMainWindow(BaseStudioWindow):
                     "target": "keyboard"
                 }
 
-        # 2. Navigation & Arrow Cluster
-        for row in NAV_KEYS:
-            for k in row:
-                self.state[k["id"]] = {
-                    "name": k["name"],
-                    "label": k["l"],
-                    "code": k["c"],
-                    "aliases": k.get("aliases", []),
-                    "output": "",
-                    "target": "keyboard"
-                }
+        # 2. Navigation & Arrow Cluster (omitted on 60% compact boards)
+        if self.archetype != KEYBOARD_60:
+            for row in NAV_KEYS:
+                for k in row:
+                    self.state[k["id"]] = {
+                        "name": k["name"],
+                        "label": k["l"],
+                        "code": k["c"],
+                        "aliases": k.get("aliases", []),
+                        "output": "",
+                        "target": "keyboard"
+                    }
 
-        # 3. Numpad & Media Keys
-        for row in NUMPAD_GRID:
-            for k in row:
-                self.state[k["id"]] = {
-                    "name": k["name"],
-                    "label": k["l"],
-                    "code": k["c"],
-                    "aliases": k.get("aliases", []),
-                    "output": "",
-                    "target": "keyboard"
-                }
+        # 3. Numpad & Media Keys (full-size keyboards only)
+        if self.archetype == KEYBOARD_FULL:
+            for row in NUMPAD_GRID:
+                for k in row:
+                    self.state[k["id"]] = {
+                        "name": k["name"],
+                        "label": k["l"],
+                        "code": k["c"],
+                        "aliases": k.get("aliases", []),
+                        "output": "",
+                        "target": "keyboard"
+                    }
 
 
     def _get_studio_title_markup(self) -> str:
@@ -223,7 +225,12 @@ class KeyboardMainWindow(BaseStudioWindow):
 
         btn_arrows_dpad = Gtk.Button(label="🎮 Map Arrows -> Gamepad D-Pad")
         btn_arrows_dpad.add_css_class("quick-tag")
-        btn_arrows_dpad.set_tooltip_text("Maps Arrow keys to Gamepad D-Pad buttons")
+        has_arrows = all(k in self.state for k in ("up", "down", "left", "right"))
+        btn_arrows_dpad.set_sensitive(has_arrows)
+        btn_arrows_dpad.set_tooltip_text(
+            "Maps Arrow keys to Gamepad D-Pad buttons"
+            if has_arrows else "Not available on 60% compact keyboards without dedicated arrow keys"
+        )
         btn_arrows_dpad.connect("clicked", self._bind_arrows_dpad)
         row.append(btn_arrows_dpad)
 
@@ -266,22 +273,15 @@ def on_activate(app):
     win.present()
 
 
-def main():
-    import argparse
-    parser = argparse.ArgumentParser(description="Strop Keyboard Remap Studio")
-    parser.add_argument("--device", "-d", type=str, default=None, help="Target Razer Keyboard model")
-    args, unknown = parser.parse_known_args()
-
-    app = Gtk.Application(
-        application_id="com.razer.strop",
-        flags=Gio.ApplicationFlags.NON_UNIQUE
+def main(argv=None, device_override=None):
+    from strop_core.studio_base import run_studio_app
+    return run_studio_app(
+        KeyboardMainWindow,
+        description="Strop Keyboard Remap Studio",
+        device_help="Target Razer Keyboard model",
+        argv=argv,
+        device_override=device_override,
     )
-
-
-    app._device_override = args.device
-    app.connect("startup", on_startup)
-    app.connect("activate", on_activate)
-    return app.run([sys.argv[0]] + unknown)
 
 
 if __name__ == "__main__":

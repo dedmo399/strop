@@ -16,19 +16,25 @@ def test_desktop_host_accepts_and_removes_tray_item():
     from test_tray_dbus import connection, call, until
     service_bus, peer = connection(), connection()
     tray = TrayService(service_bus, Mock(), Mock(), Mock())
-    # Ubuntu's watcher separates the bus name and object path with '@'.
-    identifier = service_bus.get_unique_name() + "@/StatusNotifierItem"
+    # Ubuntu's AppIndicator watcher uses '@'; KDE Plasma's watcher uses '/'.
+    unique_name = service_bus.get_unique_name()
+    identifiers = {
+        f"{unique_name}@/StatusNotifierItem",
+        f"{unique_name}/StatusNotifierItem",
+    }
 
     def registered_items():
         return call(peer, WATCHER, "/StatusNotifierWatcher", "org.freedesktop.DBus.Properties",
                     "Get", GLib.Variant("(ss)", (WATCHER, "RegisteredStatusNotifierItems")))[0]
 
     try:
-        tray.update([MenuItem("hub", "Open Hub", Mock()), MenuItem("quit", "Quit Strop", Mock())])
-        until(lambda: tray.available)
-        until(lambda: identifier in registered_items())
+        try:
+            tray.update([MenuItem("hub", "Open Hub", Mock()), MenuItem("quit", "Quit Strop", Mock())])
+            until(lambda: tray.available)
+            until(lambda: any(ident in registered_items() for ident in identifiers))
+        finally:
+            tray.close()
+            service_bus.close_sync(None)
+        until(lambda: all(ident not in registered_items() for ident in identifiers))
     finally:
-        tray.close()
-        service_bus.close_sync(None)
-    until(lambda: identifier not in registered_items())
-    peer.close_sync(None)
+        peer.close_sync(None)

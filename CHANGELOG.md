@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.3.3
+
+- **Desktop, HUD, Tray & Lifecycle:**
+  - Moved `GDK_BACKEND` selection in `strop_hud.py` ahead of GTK/Gdk imports (leaving native Wayland intact on KDE Plasma Wayland while preferring XWayland on GNOME/other Wayland compositors) and switched HUD pinning to trigger from the GTK `map` signal with retry.
+  - Added Plasma 5 (`/{id}`) D-Bus fallback and unique per-invocation KWin script plugin names in `strop_core/desktop.py`.
+  - Protected `strop_core/x11.py` against `BadWindow` aborts via a temporary `XSetErrorHandler` + `XSync`, and made the `XQueryTree` fallback recursive for reparenting WMs.
+  - Subscribed to KDE `StatusNotifierHostRegistered` / `StatusNotifierHostUnregistered` signals in `strop_core/tray.py` and reset `menu_open` on watcher churn.
+  - Registered `SIGTERM`/`SIGINT` handlers in `strop.py` for clean shutdown of owned HUDs, and added GLib child reaping for spawned Studio/HUD processes.
+- **Core Backend, Security & Concurrency:**
+  - Hardened preset directory and file lookups in `strop_core/device.py` and `strop_core/presets.py` against path traversal, empty normalized folder names, and non-deterministic directory collisions; stopped read-only `list_device_presets()` from creating directories on disk.
+  - Added reentrant thread + `fcntl.flock` locking for JSON config read-modify-write (`active_profiles.json`, `input-remapper-2/config.json`, `mouse_settings.json`, `macros.json`), atomic D-Bus bus/proxy initialization, and `RazerDPIEngine` locking.
+  - Fixed `apply_sensor_settings()` to apply DPI stages before custom active DPI, filter invalid discrete DPI bounds, and return `success=False` when no sensor feature is available.
+  - Hardened `strop_core/macros.py` so a single malformed entry no longer wipes the user library and invalid expressions return `False` cleanly.
+- **Lighting Engine & GTK4 Studios:**
+  - Serialized OpenRazer D-Bus access in `RazerLightingEngine`, added rate-limited error logging and automatic reconnect on D-Bus errors, unified the `static` → `misc` → `advanced.matrix` fallback, fixed double `global_speed` scaling and double ticking in sync mode, and fixed stuck Reactive LEDs on synced devices.
+  - Fixed gradient stop color propagation from Hex/RGB/Swatch edits, stale `active_device_name` and `_delete_layer()` index updates in Lighting Studio, `Gtk.FileDialog` cancellation handling in `BaseStudioWindow`, Mouse Studio rescan/poll-rate model refresh, Keypad batch reentrancy guards, 60% Keyboard state/button gating, and Macro Studio search/delay/delete edge cases.
+- **Packaging, CI & Tests:**
+  - Bundled icon data files in `pyproject.toml` with cross-install `get_asset_path()` lookup, fixed `build_arch.sh` (`PKGDEST`, `pacman -Syu`, manifest precedence, `pwd -P`), `build_deb.sh` (RFC 5322 `Maintainer`, `python3 >= 3.12`), `PKGBUILD` permission normalization, and CI `.deb` install / `namcap` error / version-sync verification.
+  - Fixed test isolation and added comprehensive regression coverage for v1.3.3 fixes.
+
 ## 1.3.2
 
 - Added KDE Plasma (Wayland & X11) desktop integration:

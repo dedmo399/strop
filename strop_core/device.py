@@ -186,29 +186,36 @@ def _read_sysfs_side_plate(pid: Optional[int] = None) -> Optional[str]:
         return None
     attr_names = ("side_panel", "side_plate", "panel_id", "attached_side_panel")
     try:
-        for dev_dir in sysfs_base.iterdir():
+        dev_dirs = list(sysfs_base.iterdir())
+    except OSError:
+        return None
+    for dev_dir in dev_dirs:
+        try:
             if not dev_dir.is_dir():
                 continue
             if pid is not None and f":{pid:04X}." not in dev_dir.name.upper():
                 continue
             for attr in attr_names:
                 attr_file = dev_dir / attr
-                if attr_file.is_file():
-                    raw = attr_file.read_text(encoding="utf-8", errors="ignore").strip().lower()
-                    if raw in ("2", "fps", "fps_2", "0x01", "1"):
-                        return SIDE_PLATE_FPS_2
-                    if raw in ("6", "7", "hex", "hex_7", "0x02"):
-                        return SIDE_PLATE_HEX_7
-                    if raw in ("12", "mmo", "mmo_12", "0x03", "3"):
-                        return SIDE_PLATE_MMO_12
-    except Exception:
-        pass
+                try:
+                    if attr_file.is_file():
+                        raw = attr_file.read_text(encoding="utf-8", errors="ignore").strip().lower()
+                        if raw in ("2", "fps", "fps_2", "0x01", "1"):
+                            return SIDE_PLATE_FPS_2
+                        if raw in ("6", "7", "hex", "hex_7", "0x02"):
+                            return SIDE_PLATE_HEX_7
+                        if raw in ("12", "mmo", "mmo_12", "0x03", "3"):
+                            return SIDE_PLATE_MMO_12
+                except OSError:
+                    continue
+        except OSError:
+            continue
     return None
 
 
 def _find_existing_device_presets_dir(device_name: str) -> Optional[Path]:
     """Finds an existing input-remapper preset directory for device_name without creating folders."""
-    from strop_core.presets import get_config_base
+    from strop_core.presets import get_config_base, sanitize_filename
     base_dirs = [get_config_base()]
     home_base = Path.home() / ".config"
     if home_base not in base_dirs:
@@ -222,15 +229,34 @@ def _find_existing_device_presets_dir(device_name: str) -> Optional[Path]:
     for base in candidates:
         if not base.is_dir():
             continue
-        for exact in (device_name, clean_name, f"Razer {clean_name}"):
-            if exact and (base / exact).is_dir():
-                return base / exact
+        base_resolved = base.resolve()
+        for raw_exact in (device_name, clean_name, f"Razer {clean_name}"):
+            exact = sanitize_filename(raw_exact or "")
+            if not exact:
+                continue
+            cand = base / exact
+            try:
+                if cand.is_dir() and cand.resolve().is_relative_to(base_resolved):
+                    return cand
+            except OSError:
+                continue
         try:
-            for sub in base.iterdir():
-                if sub.is_dir():
-                    sub_norm = device_model_name(sub.name).lower().replace("_", " ").strip()
-                    if model_norm and (model_norm == sub_norm or model_norm in sub_norm or sub_norm in model_norm):
-                        return sub
+            exact_matches: List[Path] = []
+            sub_matches: List[Path] = []
+            for sub in sorted(base.iterdir(), key=lambda p: p.name.casefold()):
+                if not sub.is_dir():
+                    continue
+                sub_norm = device_model_name(sub.name).lower().replace("_", " ").strip()
+                if not model_norm or not sub_norm:
+                    continue
+                if model_norm == sub_norm:
+                    exact_matches.append(sub)
+                elif model_norm in sub_norm or sub_norm in model_norm:
+                    sub_matches.append(sub)
+            if exact_matches:
+                return exact_matches[0]
+            if len(sub_matches) == 1:
+                return sub_matches[0]
         except OSError:
             pass
     return None
@@ -270,7 +296,7 @@ def _read_autoload_preset_name(device_name: str, raw_name: Optional[str] = None)
 def _read_active_preset_side_plate(device_name: str, raw_name: Optional[str] = None) -> Optional[str]:
     """Checks active Strop profile or input-remapper autoload preset to detect the attached side plate."""
     try:
-        from strop_core.presets import get_active_profile, load_preset_file
+        from strop_core.presets import get_active_profile, load_preset_file, sanitize_filename
     except Exception:
         return None
 
@@ -280,17 +306,20 @@ def _read_active_preset_side_plate(device_name: str, raw_name: Optional[str] = N
     if pdir is None or not pdir.is_dir():
         return None
 
+    pdir_resolved = pdir.resolve()
     preset_candidates: List[Path] = []
     active_prof = get_active_profile(device_name) or (get_active_profile(raw_name) if raw_name else None)
-    if active_prof:
-        cand = pdir / f"{active_prof}.json"
-        if cand.is_file():
+    clean_active = sanitize_filename(active_prof or "")
+    if clean_active:
+        cand = pdir / f"{clean_active}.json"
+        if cand.is_file() and cand.resolve().is_relative_to(pdir_resolved):
             preset_candidates.append(cand)
 
     autoload_prof = _read_autoload_preset_name(device_name, raw_name=raw_name)
-    if autoload_prof:
-        cand = pdir / f"{autoload_prof}.json"
-        if cand.is_file() and cand not in preset_candidates:
+    clean_autoload = sanitize_filename(autoload_prof or "")
+    if clean_autoload:
+        cand = pdir / f"{clean_autoload}.json"
+        if cand.is_file() and cand.resolve().is_relative_to(pdir_resolved) and cand not in preset_candidates:
             preset_candidates.append(cand)
 
     try:
@@ -609,12 +638,13 @@ def detect_device(name_filter: str = "tartarus", default_name: str = "Razer Tart
     all_devs = scan_all_connected_devices(diagnostics)
     
     # 1. Look for direct match on name_filter
-    filter_low = name_filter.lower().strip()
-    for d in all_devs:
-        raw_low = d.get("raw_name", "").lower()
-        name_low = d.get("name", "").lower()
-        if filter_low in raw_low or filter_low in name_low:
-            return d
+    filter_low = (name_filter or "").lower().strip()
+    if filter_low:
+        for d in all_devs:
+            raw_low = d.get("raw_name", "").lower()
+            name_low = d.get("name", "").lower()
+            if filter_low in raw_low or filter_low in name_low:
+                return d
             
     # 2. Look for match on archetype category (e.g. KEYBOARD_* or KEYPAD_* or MOUSE_*)
     target_prefix = target_archetype.split("_")[0] if target_archetype else ""

@@ -106,7 +106,8 @@ class StropHubWindow(Gtk.ApplicationWindow):
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
         header.set_valign(Gtk.Align.CENTER)
 
-        icon_path = Path(__file__).parent / "assets" / "strop_icon.png"
+        from strop_core.theme import get_asset_path
+        icon_path = get_asset_path("strop_icon.png")
         if icon_path.exists():
             try:
                 texture = Gdk.Texture.new_from_filename(str(icon_path))
@@ -506,9 +507,10 @@ class StropHubWindow(Gtk.ApplicationWindow):
         return card
 
     def _launch_studio_for_device(self, device_name: str):
+        from strop_core.hud import spawn_reaped_process
         script_path = Path(__file__).parent / "strop_studio.py"
         try:
-            subprocess.Popen([sys.executable, str(script_path), f"--device={device_name}"])
+            spawn_reaped_process([sys.executable, str(script_path), f"--device={device_name}"])
         except Exception as e:
             alert = Gtk.AlertDialog(message="Launch Failed", detail=str(e))
             alert.show(self)
@@ -527,9 +529,10 @@ class StropHubWindow(Gtk.ApplicationWindow):
             else:
                 controller.show_hud(device["name"])
             return
+        from strop_core.hud import spawn_reaped_process
         script_path = Path(__file__).parent / script_name
         try:
-            subprocess.Popen([sys.executable, str(script_path)])
+            spawn_reaped_process([sys.executable, str(script_path)])
         except Exception as e:
             alert = Gtk.AlertDialog(message="Launch Failed", detail=str(e))
             alert.show(self)
@@ -545,17 +548,31 @@ class StropApplication(Gtk.Application):
         super().__init__(application_id="com.razer.strop")
         self.window = None
         self.controller = None
+        self._signal_sources = []
         self.connect("startup", self._startup)
         self.connect("activate", self._activate)
         self.connect("shutdown", self._shutdown)
 
     def _startup(self, app):
+        import signal
         apply_theme()
         action = Gio.SimpleAction.new("open-hub", None)
         action.connect("activate", lambda action, parameter: self.activate())
         self.add_action(action)
         self.hold()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            try:
+                src_id = GLib.unix_signal_add(
+                    GLib.PRIORITY_DEFAULT, sig, self._on_unix_signal
+                )
+                self._signal_sources.append(src_id)
+            except Exception:
+                pass
         self.controller = TrayController(self)
+
+    def _on_unix_signal(self):
+        self.quit()
+        return GLib.SOURCE_REMOVE
 
     def _activate(self, app):
         if self.window is None:
@@ -573,6 +590,12 @@ class StropApplication(Gtk.Application):
             self.window.sync_tray_state(controller)
 
     def _shutdown(self, app):
+        for src_id in self._signal_sources:
+            try:
+                GLib.source_remove(src_id)
+            except Exception:
+                pass
+        self._signal_sources.clear()
         if self.controller:
             self.controller.close()
 

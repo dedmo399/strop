@@ -57,25 +57,30 @@ def test_real_hub_and_hud_lifecycle(tmp_path):
         hud.window.btn_collapse.emit("clicked")
         opacity, collapsed = hud.window.get_opacity(), hud.window.is_collapsed
         client = HUDClient("Razer Tartarus Pro", lambda: None)
-        until(lambda: client.visible)
-        client.toggle()
-        until(lambda: not client.visible)
-        hud.activate_action("show", None)
-        until(lambda: client.visible)
-        assert hud.window.get_opacity() == opacity
-        assert hud.window.is_collapsed == collapsed
-        assert hud.visible_action.get_state().unpack()
-        hud.window.state["grid-1-1"]["output"] = "k"
-        client.refresh()
-        until(lambda: hud.window.state["grid-1-1"]["output"] == "")
-        client.close()
-        hud.window.destroy()
-        hud.release()
-        hud.quit()
-        hub.controller.close()
-        hub.window.destroy()
-        hub.release()
-        hub.quit()
+        try:
+            until(lambda: client.visible)
+            client.toggle()
+            until(lambda: not client.visible)
+            hud.activate_action("show", None)
+            until(lambda: client.visible)
+            assert hud.window.get_opacity() == opacity
+            assert hud.window.is_collapsed == collapsed
+            assert hud.visible_action.get_state().unpack()
+            hud.window.state["grid-1-1"]["output"] = "k"
+            client.refresh()
+            until(lambda: hud.window.state["grid-1-1"]["output"] == "")
+        finally:
+            client.close()
+            if hud.window is not None:
+                hud.window.destroy()
+            hud.release()
+            hud.quit()
+            if hub.controller is not None:
+                hub.controller.close()
+            if hub.window is not None:
+                hub.window.destroy()
+            hub.release()
+            hub.quit()
 
 
 def test_real_studio_windows_smoke_lifecycle(tmp_path):

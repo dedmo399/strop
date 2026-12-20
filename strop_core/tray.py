@@ -152,7 +152,14 @@ class MenuModel:
 
 
 def icon_pixmaps():
-    path = Path(__file__).resolve().parent.parent / "assets/icons/strop_32x32.png"
+    import sys
+    candidates = [
+        Path(__file__).resolve().parent.parent / "assets/icons/strop_32x32.png",
+        Path(sys.prefix) / "share/strop/assets/icons/strop_32x32.png",
+        Path("/usr/lib/strop/assets/icons/strop_32x32.png"),
+        Path("/usr/share/icons/hicolor/32x32/apps/strop.png"),
+    ]
+    path = next((p for p in candidates if p.exists()), candidates[0])
     try:
         image = GdkPixbuf.Pixbuf.new_from_file(str(path))
         pixels = image.get_pixels()
@@ -187,10 +194,21 @@ class TrayService:
                                        (MENU_PATH, MENU_XML, self._menu_method, self._menu_property)):
             info = Gio.DBusNodeInfo.new_for_xml(xml).interfaces[0]
             self.registrations.append(connection.register_object(path, info, method, prop, None))
-        self.subscription = connection.signal_subscribe(
-            WATCHER, "org.freedesktop.DBus.Properties", "PropertiesChanged",
-            "/StatusNotifierWatcher", WATCHER, Gio.DBusSignalFlags.NONE, self._host_changed,
-        )
+        self.subscriptions = [
+            connection.signal_subscribe(
+                WATCHER, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                "/StatusNotifierWatcher", WATCHER, Gio.DBusSignalFlags.NONE, self._host_changed,
+            ),
+            connection.signal_subscribe(
+                WATCHER, WATCHER, "StatusNotifierHostRegistered",
+                "/StatusNotifierWatcher", None, Gio.DBusSignalFlags.NONE, self._host_registered,
+            ),
+            connection.signal_subscribe(
+                WATCHER, WATCHER, "StatusNotifierHostUnregistered",
+                "/StatusNotifierWatcher", None, Gio.DBusSignalFlags.NONE, self._host_unregistered,
+            ),
+        ]
+        self.subscription = self.subscriptions[0]
         self.watch = Gio.bus_watch_name_on_connection(
             connection, WATCHER, Gio.BusNameWatcherFlags.NONE, self._appeared, self._vanished,
         )
@@ -202,6 +220,8 @@ class TrayService:
 
     def _appeared(self, connection, name, owner):
         self.epoch += 1
+        self.menu_open = False
+        self.pending_layout_update = False
         epoch = self.epoch
         connection.call(WATCHER, "/StatusNotifierWatcher", WATCHER,
                         "RegisterStatusNotifierItem", GLib.Variant("(s)", (ITEM_PATH,)),
@@ -233,8 +253,23 @@ class TrayService:
         if "IsStatusNotifierHostRegistered" in changed:
             self._set_available(bool(changed["IsStatusNotifierHostRegistered"]))
 
+    def _host_registered(self, connection, sender, path, interface, signal, params):
+        if self.closed:
+            return
+        self._set_available(True)
+
+    def _host_unregistered(self, connection, sender, path, interface, signal, params):
+        if self.closed:
+            return
+        epoch = self.epoch
+        connection.call(WATCHER, "/StatusNotifierWatcher", "org.freedesktop.DBus.Properties",
+                        "Get", GLib.Variant("(ss)", (WATCHER, "IsStatusNotifierHostRegistered")),
+                        None, Gio.DBusCallFlags.NONE, 3000, None, self._host_checked, epoch)
+
     def _vanished(self, connection, name):
         self.epoch += 1
+        self.menu_open = False
+        self.pending_layout_update = False
         self._set_available(False)
 
     def update(self, items):
@@ -338,6 +373,7 @@ class TrayService:
         self.closed = True
         self.epoch += 1
         Gio.bus_unwatch_name(self.watch)
-        self.connection.signal_unsubscribe(self.subscription)
+        for sub_id in getattr(self, "subscriptions", (self.subscription,)):
+            self.connection.signal_unsubscribe(sub_id)
         for registration in self.registrations:
             self.connection.unregister_object(registration)

@@ -228,7 +228,11 @@ def get_user_macros() -> List[Dict[str, Any]]:
                 if macro["id"] in reserved_ids:
                     macro["id"] = f"customized_{macro['id']}"
                     macro["built_in"] = False
-                macro["macro"] = normalize_macro_to_input_remapper(macro["macro"])
+                try:
+                    macro["macro"] = normalize_macro_to_input_remapper(macro["macro"])
+                except ValueError as exc:
+                    logger.warning(f"Skipping malformed custom macro {macro.get('id')!r}: {exc}")
+                    continue
                 macros.append(macro)
             if len({macro["id"] for macro in macros}) != len(macros):
                 logger.warning("Ignoring macro library with duplicate IDs after built-in migration.")
@@ -243,29 +247,21 @@ def get_user_macros() -> List[Dict[str, Any]]:
 
 def save_user_macros(macros: List[Dict[str, Any]]) -> bool:
     """Saves user custom macros list to ~/.config/strop/macros.json."""
+    from strop_core.presets import _atomic_write_json, _locked_json_file
     fpath = get_macros_file_path()
     error = _validate_macro_library(macros)
     if error:
         logger.error(f"Refusing to save invalid macro library: {error}")
         return False
     try:
-        if fpath.exists() and fpath.stat().st_size > 0:
-            with fpath.open("r", encoding="utf-8") as existing:
-                prior = json.load(existing)
-            if _validate_macro_library(prior):
-                logger.error("Refusing to replace an invalid existing macro library.")
-                return False
-        fd, temp_name = tempfile.mkstemp(prefix=f".{fpath.name}.", dir=str(fpath.parent))
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(macros, f, indent=2)
-                f.write("\n")
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(temp_name, fpath)
-        finally:
-            if os.path.exists(temp_name):
-                os.unlink(temp_name)
+        with _locked_json_file(fpath):
+            if fpath.exists() and fpath.stat().st_size > 0:
+                with fpath.open("r", encoding="utf-8") as existing:
+                    prior = json.load(existing)
+                if _validate_macro_library(prior):
+                    logger.error("Refusing to replace an invalid existing macro library.")
+                    return False
+            _atomic_write_json(fpath, macros)
         return True
     except Exception as e:
         logger.error(f"Failed to save custom macros: {e}")
@@ -280,14 +276,20 @@ def load_all_macros() -> List[Dict[str, Any]]:
 
 def save_or_update_macro(macro_dict: Dict[str, Any]) -> bool:
     """Saves a new macro or updates an existing one in user storage."""
+    from strop_core.presets import _locked_json_file
     if not isinstance(macro_dict, dict):
+        return False
+    raw_macro = macro_dict.get("macro", "")
+    if not isinstance(raw_macro, str):
         return False
     orig_dict = macro_dict
     macro_dict = dict(macro_dict)
-    macro_dict["macro"] = normalize_macro_to_input_remapper(macro_dict.get("macro", ""))
+    try:
+        macro_dict["macro"] = normalize_macro_to_input_remapper(raw_macro)
+    except ValueError:
+        return False
     if validate_macro_expression(macro_dict["macro"]):
         return False
-    user_macros = get_user_macros()
     m_id = macro_dict.get("id")
     if not m_id:
         m_id = "macro_" + os.urandom(4).hex()
@@ -296,16 +298,19 @@ def save_or_update_macro(macro_dict: Dict[str, Any]) -> bool:
         logger.error("Refusing to overwrite a built-in macro.")
         return False
 
-    updated = False
-    for i, m in enumerate(user_macros):
-        if m.get("id") == m_id:
-            user_macros[i] = macro_dict
-            updated = True
-            break
-    if not updated:
-        user_macros.append(macro_dict)
+    fpath = get_macros_file_path()
+    with _locked_json_file(fpath):
+        user_macros = get_user_macros()
+        updated = False
+        for i, m in enumerate(user_macros):
+            if m.get("id") == m_id:
+                user_macros[i] = macro_dict
+                updated = True
+                break
+        if not updated:
+            user_macros.append(macro_dict)
 
-    saved = save_user_macros(user_macros)
+        saved = save_user_macros(user_macros)
     if saved:
         orig_dict["id"] = m_id
     return saved
@@ -313,13 +318,16 @@ def save_or_update_macro(macro_dict: Dict[str, Any]) -> bool:
 
 def delete_custom_macro(macro_id: str) -> bool:
     """Deletes a custom macro by ID from user storage."""
+    from strop_core.presets import _locked_json_file
     if not isinstance(macro_id, str) or not macro_id:
         return False
     if macro_id in {macro["id"] for macro in MACRO_TEMPLATES}:
         return False
-    user_macros = get_user_macros()
-    filtered = [m for m in user_macros if m.get("id") != macro_id]
-    return save_user_macros(filtered)
+    fpath = get_macros_file_path()
+    with _locked_json_file(fpath):
+        user_macros = get_user_macros()
+        filtered = [m for m in user_macros if m.get("id") != macro_id]
+        return save_user_macros(filtered)
 
 
 def _split_macro_tokens(s: str) -> List[str]:
@@ -464,7 +472,7 @@ def build_macro_string(steps: List[str]) -> str:
         s_clean = s.strip()
         if not s_clean:
             continue
-        if s_clean.lower().endswith("ms"):
+        if s_clean.lower().endswith("ms") and s_clean[:-2].strip().isdigit():
             num = s_clean[:-2].strip()
             tokens.append(f"wait({num})")
         elif s_clean.startswith("wait(") and s_clean.endswith(")"):

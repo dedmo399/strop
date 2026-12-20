@@ -631,17 +631,18 @@ class TestStropPresetSecurityAndState(unittest.TestCase):
             return real_import(name, *args, **kwargs)
 
         presets._reset_dbus_cache()
+        self.addCleanup(presets._reset_dbus_cache)
         with patch("builtins.__import__", side_effect=fake_import), \
              patch("strop_core.presets.shutil.which", return_value=None):
             self.assertFalse(presets._is_dbus_daemon_active())
             self.assertEqual(presets.get_injection_state("Razer Tartarus Pro"), "unknown")
-        presets._reset_dbus_cache()
 
     def test_dbus_proxy_is_cached_and_reset_on_dbus_error(self):
         from dasbus.error import DBusError
         from strop_core import presets
 
         presets._reset_dbus_cache()
+        self.addCleanup(presets._reset_dbus_cache)
         fake_bus = MagicMock()
         with patch("dasbus.connection.SystemMessageBus", return_value=fake_bus) as bus_cls:
             first = presets._get_input_remapper_proxy()
@@ -654,7 +655,6 @@ class TestStropPresetSecurityAndState(unittest.TestCase):
                 presets._get_input_remapper_state("dev")
             presets._get_input_remapper_proxy()
             self.assertEqual(bus_cls.call_count, 2)
-        presets._reset_dbus_cache()
 
     def test_apply_profile_missing_executable_does_not_record_active_profile(self):
         from strop_core.presets import apply_profile, get_active_profile
@@ -826,7 +826,10 @@ class TestStropThemeAndAbout(unittest.TestCase):
             self.assertIsNone(dlg, "In headless environment with no display, show_about_dialog should return None safely")
         else:
             self.assertIsNotNone(dlg)
-            self.assertEqual(dlg.get_program_name(), "Strop")
+            try:
+                self.assertEqual(dlg.get_program_name(), "Strop")
+            finally:
+                dlg.destroy()
 
 
 class TestReviewFixes(unittest.TestCase):
@@ -956,8 +959,9 @@ class TestReviewFixes(unittest.TestCase):
         from strop_core.lighting import RazerLightingEngine
         from strop_core.studio_base import BaseStudioWindow
 
-        engine = RazerLightingEngine()
-        engine._available = True
+        with patch.object(RazerLightingEngine, "_init_openrazer"):
+            engine = RazerLightingEngine()
+        engine._connected = True
         engine._manager = SimpleNamespace(devices=[])
         self.assertFalse(engine.apply_all_connected_devices_lighting((0, 255, 0)))
 
@@ -2079,26 +2083,8 @@ class TestProjectReviewRegressionFixes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             preset_path = Path(temp_dir) / "wheel.json"
             preset_path.write_text(json.dumps(exported), encoding="utf-8")
-            validation_code = (
-                "import sys\n"
-                "from pathlib import Path\n"
-                "try:\n"
-                "    from inputremapper.configs.preset import Preset\n"
-                "    from inputremapper.configs.keyboard_layout import keyboard_layout\n"
-                "except ImportError:\n"
-                "    sys.exit(42)\n"
-                "keyboard_layout.update({'a': 30, 'b': 48, 'x': 45})\n"
-                f"p = Preset(Path({str(preset_path)!r}))\n"
-                "p.load()\n"
-                "assert p.is_valid(), 'Preset invalid'\n"
-                "assert len(p) == 3, f'Expected 3 mappings, got {len(p)}'\n"
-            )
-            res = subprocess.run([sys.executable, "-c", validation_code], capture_output=True, text=True)
-            if res.returncode == 42 and os.environ.get("STROP_REQUIRE_INPUT_REMAPPER") != "1":
-                self.skipTest("input-remapper is not installed")
-            self.assertEqual(res.returncode, 0, f"inputremapper validation failed: {res.stdout}\n{res.stderr}")
 
-            # Re-import into empty studio state and verify EV_KEY code 8 != EV_REL code 8
+            # Pure-Python re-import check (must always run even when input-remapper is absent)
             reloaded_state = {
                 "k7": {"code": 8, "input_type": 1, "name": "Key 7", "output": "", "target": "keyboard"},
                 "scrollUp": {"code": 8, "input_type": 2, "analog_threshold": 1, "name": "Scroll Up", "output": "", "target": "keyboard"},
@@ -2122,6 +2108,28 @@ class TestProjectReviewRegressionFixes(unittest.TestCase):
             self.assertEqual(reloaded_state["k7"]["output"], "x")
             self.assertEqual(reloaded_state["scrollUp"]["output"], "a")
             self.assertEqual(reloaded_state["scrollDown"]["output"], "b")
+
+            validation_code = (
+                "import sys\n"
+                "from pathlib import Path\n"
+                "try:\n"
+                "    from inputremapper.configs.preset import Preset\n"
+                "    from inputremapper.configs.keyboard_layout import keyboard_layout\n"
+                "except ImportError:\n"
+                "    sys.exit(42)\n"
+                "keyboard_layout.update({'a': 30, 'b': 48, 'x': 45})\n"
+                f"p = Preset(Path({str(preset_path)!r}))\n"
+                "p.load()\n"
+                "assert p.is_valid(), 'Preset invalid'\n"
+                "assert len(p) == 3, f'Expected 3 mappings, got {len(p)}'\n"
+            )
+            res = subprocess.run(
+                [sys.executable, "-c", validation_code],
+                capture_output=True, text=True, timeout=10,
+            )
+            if res.returncode == 42 and os.environ.get("STROP_REQUIRE_INPUT_REMAPPER") != "1":
+                self.skipTest("input-remapper is not installed")
+            self.assertEqual(res.returncode, 0, f"inputremapper validation failed: {res.stdout}\n{res.stderr}")
 
     def test_macros_builtin_save_new_id_zero_byte_file_and_msdos_symbol(self):
         import strop_core.macros as macros_mod
@@ -2281,23 +2289,27 @@ class TestProjectReviewRegressionFixes(unittest.TestCase):
         good_dev = SimpleNamespace(name="Razer Mouse", serial="S1")
         healthy_mgr = SimpleNamespace(devices=[good_dev])
 
-        lt_engine = RazerLightingEngine()
+        with patch.object(RazerLightingEngine, "_init_openrazer"):
+            lt_engine = RazerLightingEngine()
         lt_engine._connected = True
         lt_engine._manager = broken_mgr
         with patch.object(lt_engine, "_init_openrazer", side_effect=lambda: (setattr(lt_engine, "_connected", True), setattr(lt_engine, "_manager", healthy_mgr))):
             self.assertEqual(lt_engine._get_openrazer_devices(), [good_dev])
 
-        dpi_engine = RazerDPIEngine()
+        with patch.object(RazerDPIEngine, "_init_openrazer"):
+            dpi_engine = RazerDPIEngine()
         dpi_engine._connected = True
         dpi_engine._manager = broken_mgr
         with patch.object(dpi_engine, "_init_openrazer", side_effect=lambda: (setattr(dpi_engine, "_connected", True), setattr(dpi_engine, "_manager", healthy_mgr))):
             self.assertIs(dpi_engine.get_razer_mouse("Razer Mouse"), good_dev)
 
         # apply_sensor_settings discovers capabilities only once
+        from strop_core.dpi import SensorOperationResult
         with patch("strop_core.dpi.save_mouse_settings", return_value=True), \
              patch.object(dpi_engine, "get_razer_mouse", return_value=good_dev), \
-             patch.object(dpi_engine, "discover_capabilities", return_value=MouseSensorCapabilities(available=True)) as mock_disc:
-            res = dpi_engine.apply_sensor_settings("Razer Mouse", MouseSensorSettings())
+             patch.object(dpi_engine, "discover_capabilities", return_value=MouseSensorCapabilities(available=True, has_dpi=True)) as mock_disc, \
+             patch.object(dpi_engine, "apply_dpi", return_value=SensorOperationResult(True, "ok", dpi=(1600, 1600))):
+            res = dpi_engine.apply_sensor_settings("Razer Mouse", MouseSensorSettings(dpi_x=1600, dpi_y=1600))
         self.assertTrue(res.success)
         self.assertEqual(mock_disc.call_count, 1)
 
@@ -2373,6 +2385,151 @@ class TestKDESupport(unittest.TestCase):
             theme_mod.apply_theme()
 
         fake_settings.set_property.assert_called_once_with("gtk-application-prefer-dark-theme", True)
+
+
+class TestV133CodeReviewFixes(unittest.TestCase):
+    def test_kwin_plasma5_fallback_and_unique_plugin_names(self):
+        from gi.repository import GLib
+        from strop_core.desktop import pin_kwin_window_on_top
+
+        plugin_names = []
+        run_paths = []
+
+        class Plasma5Bus:
+            def call_sync(self, bus_name, obj_path, iface, method, params, reply_type, flags, timeout, cancellable):
+                if method == "loadScript":
+                    plugin_names.append(params.unpack()[1])
+                    return GLib.Variant("(i)", (11,))
+                if method == "run":
+                    run_paths.append(obj_path)
+                    if obj_path == "/Scripting/Script11":
+                        raise GLib.Error("UnknownObject")
+                    return None
+                if method == "unloadScript":
+                    return GLib.Variant("(b)", (True,))
+                return None
+
+        self.assertTrue(pin_kwin_window_on_top("Strop HUD", 10, 12, connection=Plasma5Bus()))
+        self.assertTrue(pin_kwin_window_on_top("Strop HUD", 10, 12, connection=Plasma5Bus()))
+        self.assertEqual(len(set(plugin_names)), 2)
+        self.assertIn("/Scripting/Script11", run_paths)
+        self.assertIn("/11", run_paths)
+
+    def test_tray_kde_host_signals_and_menu_open_reset(self):
+        from strop_core.tray import TrayService
+
+        avail = []
+        fake_conn = MagicMock()
+        fake_conn.register_object.return_value = 1
+        fake_conn.signal_subscribe.side_effect = [101, 102, 103]
+        with patch("strop_core.tray.Gio.bus_watch_name_on_connection", return_value=55), \
+             patch("strop_core.tray.Gio.bus_unwatch_name"), \
+             patch("strop_core.tray.icon_pixmaps", return_value=[]):
+            svc = TrayService(fake_conn, lambda: None, lambda: None, avail.append)
+            self.assertEqual(len(svc.subscriptions), 3)
+            svc._host_registered(fake_conn, None, "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher", "StatusNotifierHostRegistered", None)
+            self.assertTrue(svc.available)
+            svc.menu_open = True
+            svc.pending_layout_update = True
+            svc._vanished(fake_conn, "org.kde.StatusNotifierWatcher")
+            self.assertFalse(svc.available)
+            self.assertFalse(svc.menu_open)
+            self.assertFalse(svc.pending_layout_update)
+            svc.close()
+            self.assertEqual(fake_conn.signal_unsubscribe.call_count, 3)
+
+    def test_preset_dir_lookup_blocks_traversal_empty_sub_and_read_only_mkdir(self):
+        from strop_core import presets, device
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "input-remapper-2" / "presets"
+            (base / "Razer").mkdir(parents=True)
+            (base / "Razer Naga").mkdir(parents=True)
+            (base / "Razer Naga Pro").mkdir(parents=True)
+            with patch.dict(os.environ, {"XDG_CONFIG_HOME": tmp}):
+                # Read-only list_device_presets must not create directories on disk
+                self.assertEqual(presets.list_device_presets("Razer Nonexistent Board"), [])
+                self.assertFalse((base / "Razer Nonexistent Board").exists())
+                # Folder named "Razer" (empty normalized name) must not hijack unrelated devices
+                d = presets.get_device_presets_dir("Razer Viper V3", create=False)
+                self.assertNotEqual(d.name, "Razer")
+                # Traversal attempts must not escape presets root
+                escaped = device._find_existing_device_presets_dir("../../etc")
+                self.assertIsNone(escaped)
+
+    def test_dpi_stages_applied_before_custom_dpi_and_no_feature_returns_false(self):
+        from strop_core.dpi import (
+            MouseSensorCapabilities, MouseSensorSettings, RazerDPIEngine, SensorOperationResult,
+        )
+
+        with patch.object(RazerDPIEngine, "_init_openrazer"):
+            engine = RazerDPIEngine()
+        call_order = []
+
+        def fake_stages(*args, **kwargs):
+            call_order.append("stages")
+            return True
+
+        def fake_dpi(*args, **kwargs):
+            call_order.append("dpi")
+            return SensorOperationResult(True, "ok", dpi=(2100, 2100))
+
+        with patch("strop_core.dpi.save_mouse_settings", return_value=True), \
+             patch.object(engine, "get_razer_mouse", return_value=SimpleNamespace(name="Razer Mouse")), \
+             patch.object(engine, "discover_capabilities", return_value=MouseSensorCapabilities(available=True, has_dpi=True, has_dpi_stages=True)), \
+             patch.object(engine, "apply_dpi_stages", side_effect=fake_stages), \
+             patch.object(engine, "apply_dpi", side_effect=fake_dpi):
+            res = engine.apply_sensor_settings("Razer Mouse", MouseSensorSettings(dpi_x=2100, dpi_y=2100))
+        self.assertTrue(res.success)
+        self.assertEqual(call_order, ["stages", "dpi"])
+
+        # Device with neither DPI nor poll rate returns success=False
+        with patch("strop_core.dpi.save_mouse_settings", return_value=True), \
+             patch.object(engine, "get_razer_mouse", return_value=SimpleNamespace(name="Razer Mouse")), \
+             patch.object(engine, "discover_capabilities", return_value=MouseSensorCapabilities(available=True, has_dpi=False, has_poll_rate=False)):
+            res2 = engine.apply_sensor_settings("Razer Mouse", MouseSensorSettings())
+        self.assertFalse(res2.success)
+
+    def test_macro_validation_error_does_not_crash_or_wipe_library(self):
+        from strop_core import macros
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mfile = Path(tmp) / "macros.json"
+            mfile.write_text(json.dumps([
+                {"id": "good1", "title": "Good", "macro": "key(a)"},
+                {"id": "bad1", "title": "Bad", "macro": "key(a"},
+            ]), encoding="utf-8")
+            with patch.object(macros, "get_macros_file_path", return_value=mfile):
+                loaded = macros.get_user_macros()
+                self.assertEqual([m["id"] for m in loaded], ["good1"])
+                self.assertFalse(macros.save_or_update_macro({"title": "Broken", "macro": "key(a"}))
+                self.assertFalse(macros.save_or_update_macro({"title": "NonStr", "macro": 123}))
+        # build_macro_string should not treat bare "ms" as wait()
+        self.assertEqual(macros.build_macro_string(["ms", "50ms"]), "key(ms).wait(50)")
+
+    def test_lighting_reactive_release_and_no_double_speed_scaling(self):
+        from strop_core.lighting import LightingStudioController
+
+        ctrl = LightingStudioController()
+        ctrl.sync_all_devices = True
+        ctrl.global_speed = 3.0
+        # Press a keyboard-only node while synced across all categories
+        kb_node_id = ctrl.topologies["keyboard"][0].id
+        ctrl.trigger_press("keyboard", kb_node_id, t=1.0)
+        self.assertTrue(ctrl.device_layers["mouse"][0].runtime.active_keys)
+        ctrl.trigger_release("keyboard", kb_node_id, t=1.5)
+        self.assertEqual(ctrl.device_layers["mouse"][0].runtime.active_keys, {})
+
+    def test_gamepad_display_handles_none_and_zero_and_excludes_unsupported_triggers(self):
+        from strop_core.gamepad import (
+            GAMEPAD_BUTTON_PRESETS, parse_gamepad_button_output, parse_gamepad_display_text,
+        )
+
+        self.assertIsNone(parse_gamepad_display_text(None))
+        self.assertEqual(parse_gamepad_display_text("gamepad(ABS_X, 0)"), "LS")
+        self.assertEqual(parse_gamepad_display_text("gamepad(ABS_RY, 0)"), "RS")
+        for preset in GAMEPAD_BUTTON_PRESETS:
+            self.assertIsNotNone(parse_gamepad_button_output(preset["symbol"]))
 
 
 if __name__ == "__main__":

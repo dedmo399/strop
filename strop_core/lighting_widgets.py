@@ -617,7 +617,7 @@ class ColorSelectorPanel(Gtk.Box):
             self._updating_widgets = False
 
         if emit:
-            self.gradient_editor.update_selected_stop_color(self.current_rgb, emit=False)
+            self.gradient_editor.update_selected_stop_color(self.current_rgb, emit=True)
             if self.on_color_changed:
                 self.on_color_changed(self.current_rgb)
 

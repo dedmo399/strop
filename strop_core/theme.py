@@ -562,13 +562,30 @@ def apply_theme(extra_css: bytes = b"") -> None:
         )
         # Register local assets directory into GTK4 icon theme search path as fallback
         try:
-            from pathlib import Path
-            local_assets = Path(__file__).parent.parent / "assets"
+            local_assets = get_asset_path()
             if local_assets.exists():
                 icon_theme = Gtk.IconTheme.get_for_display(display)
                 icon_theme.add_search_path(str(local_assets))
         except Exception:
             pass
+
+
+def get_asset_path(*parts: str):
+    """Locate Strop's assets directory or a file inside it across source, system, and wheel installs."""
+    import sys
+    from pathlib import Path
+
+    candidates = [
+        Path(__file__).resolve().parent.parent / "assets",
+        Path(sys.prefix) / "share" / "strop" / "assets",
+        Path("/usr/lib/strop/assets"),
+        Path("/usr/share/strop/assets"),
+    ]
+    for base in candidates:
+        target = base.joinpath(*parts) if parts else base
+        if target.exists():
+            return target
+    return candidates[0].joinpath(*parts) if parts else candidates[0]
 
 
 def show_about_dialog(parent_window: Optional[Gtk.Window] = None) -> Optional[Gtk.AboutDialog]:
@@ -618,8 +635,7 @@ def show_about_dialog(parent_window: Optional[Gtk.Window] = None) -> Optional[Gt
 
     # Try loading custom logo texture from local assets if available
     try:
-        from pathlib import Path
-        icon_path = Path(__file__).parent.parent / "assets" / "strop_icon.png"
+        icon_path = get_asset_path("strop_icon.png")
         if icon_path.exists():
             about.set_logo(Gdk.Texture.new_from_filename(str(icon_path)))
     except Exception:

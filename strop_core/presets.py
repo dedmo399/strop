@@ -5,12 +5,14 @@ Pure functional helpers for loading, serializing, saving, and applying hardware 
 
 import os
 import json
+import fcntl
 import subprocess
 import shutil
 import tempfile
 import time
 import threading
 import copy
+from contextlib import contextmanager
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Tuple
 from dataclasses import dataclass
@@ -30,6 +32,53 @@ except ImportError:  # pragma: no cover - exercised via tests with a patched imp
 _dbus_lock = threading.Lock()
 _dbus_bus = None
 _dbus_proxy = None
+_file_locks_guard = threading.Lock()
+_file_locks: Dict[str, threading.RLock] = {}
+_file_lock_state = threading.local()
+
+
+@contextmanager
+def _locked_json_file(path: Path):
+    """Serialize read-modify-write on a JSON file across threads and processes (reentrant)."""
+    key = str(path.resolve())
+    with _file_locks_guard:
+        tlock = _file_locks.setdefault(key, threading.RLock())
+    held = getattr(_file_lock_state, "held", None)
+    if held is None:
+        held = {}
+        _file_lock_state.held = held
+    with tlock:
+        depth = held.get(key, 0)
+        held[key] = depth + 1
+        lock_fd = None
+        if depth == 0:
+            lock_path = path.parent / f".{path.name}.lock"
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+                fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            except OSError:
+                if lock_fd is not None:
+                    try:
+                        os.close(lock_fd)
+                    except OSError:
+                        pass
+                    lock_fd = None
+        try:
+            yield
+        finally:
+            held[key] = held.get(key, 1) - 1
+            if held[key] <= 0:
+                held.pop(key, None)
+            if lock_fd is not None:
+                try:
+                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+                try:
+                    os.close(lock_fd)
+                except OSError:
+                    pass
 
 
 @dataclass(frozen=True)
@@ -123,9 +172,11 @@ def get_active_profile(device_name: str) -> Optional[str]:
     if device_name in profiles:
         return profiles[device_name]
     # Fuzzy match
-    normalize = lambda value: " ".join(value.casefold().replace("razer", "").replace("_", " ").split())
-    clean_target = normalize(device_name)
-    matches = [pname for dname, pname in profiles.items() if normalize(dname) == clean_target]
+    clean_target = _normalize_profile_device_name(device_name)
+    matches = [
+        pname for dname, pname in profiles.items()
+        if _normalize_profile_device_name(dname) == clean_target
+    ]
     return matches[0] if len(matches) == 1 else None
 
 
@@ -139,23 +190,25 @@ def set_active_profile(
     autoload_key: Optional[str] = None,
 ) -> bool:
     """Records the last confirmed Strop profile; returns whether it persisted."""
-    profiles = get_all_active_profiles()
-    clean_target = _normalize_profile_device_name(device_name)
-    matches = [
-        name for name in profiles
-        if name != device_name
-        and _normalize_profile_device_name(name) == clean_target
-    ]
-    if len(matches) == 1:
-        profiles.pop(matches[0], None)
-    profiles[device_name] = preset_name
-    try:
-        _atomic_write_json(get_active_profiles_file(), profiles)
-        _sync_input_remapper_autoload(device_name, preset_name, ir_key=autoload_key)
-        return True
-    except Exception as e:
-        logger.warning(f"Failed to write active profile: {e}")
-        return False
+    active_file = get_active_profiles_file()
+    with _locked_json_file(active_file):
+        profiles = get_all_active_profiles()
+        clean_target = _normalize_profile_device_name(device_name)
+        matches = [
+            name for name in profiles
+            if name != device_name
+            and _normalize_profile_device_name(name) == clean_target
+        ]
+        for old_key in matches:
+            profiles.pop(old_key, None)
+        profiles[device_name] = preset_name
+        try:
+            _atomic_write_json(active_file, profiles)
+        except Exception as e:
+            logger.warning(f"Failed to write active profile: {e}")
+            return False
+    _sync_input_remapper_autoload(device_name, preset_name, ir_key=autoload_key)
+    return True
 
 
 def _sync_input_remapper_autoload(
@@ -168,67 +221,73 @@ def _sync_input_remapper_autoload(
         ir_cfg_path = _profile_config_dir() / "config.json"
         if not ir_cfg_path.is_file():
             return
-        with open(ir_cfg_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if not isinstance(data, dict):
-            return
-        autoload = data.get("autoload")
-        if autoload is None:
-            if not preset_name:
+        with _locked_json_file(ir_cfg_path):
+            with open(ir_cfg_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
                 return
-            autoload = {}
-            data["autoload"] = autoload
-        if not isinstance(autoload, dict):
-            return
-
-        target_norm = _normalize_profile_device_name(device_name)
-        matching_keys = [
-            k for k in list(autoload.keys())
-            if isinstance(k, str) and _normalize_profile_device_name(k) == target_norm
-        ]
-
-        if preset_name:
-            target_key = ir_key or (matching_keys[0] if len(matching_keys) == 1 else device_name)
-            if autoload.get(target_key) == preset_name:
-                return
-            autoload[target_key] = preset_name
-        else:
-            keys_to_remove = set(matching_keys)
-            if ir_key:
-                keys_to_remove.add(ir_key)
-            keys_to_remove.add(device_name)
-            removed = False
-            for k in keys_to_remove:
-                if k in autoload:
-                    autoload.pop(k, None)
-                    removed = True
-            if not removed:
+            autoload = data.get("autoload")
+            if autoload is None:
+                if not preset_name:
+                    return
+                autoload = {}
+                data["autoload"] = autoload
+            if not isinstance(autoload, dict):
                 return
 
-        _atomic_write_json(ir_cfg_path, data)
+            target_norm = _normalize_profile_device_name(device_name)
+            matching_keys = [
+                k for k in list(autoload.keys())
+                if isinstance(k, str) and _normalize_profile_device_name(k) == target_norm
+            ]
+
+            if preset_name:
+                target_key = ir_key or (matching_keys[0] if len(matching_keys) == 1 else device_name)
+                stale_keys = [k for k in matching_keys if k != target_key]
+                if autoload.get(target_key) == preset_name and not stale_keys:
+                    return
+                for stale in stale_keys:
+                    autoload.pop(stale, None)
+                autoload[target_key] = preset_name
+            else:
+                keys_to_remove = set(matching_keys)
+                if ir_key:
+                    keys_to_remove.add(ir_key)
+                keys_to_remove.add(device_name)
+                removed = False
+                for k in keys_to_remove:
+                    if k in autoload:
+                        autoload.pop(k, None)
+                        removed = True
+                if not removed:
+                    return
+
+            _atomic_write_json(ir_cfg_path, data)
     except Exception as e:
         logger.warning(f"Failed to sync autoload to input-remapper config: {e}")
 
 
 def clear_active_profile(device_name: str, autoload_key: Optional[str] = None) -> bool:
     """Clears the last confirmed profile record; returns whether it persisted."""
-    profiles = get_all_active_profiles()
-    key = device_name if device_name in profiles else None
-    if key is None:
-        clean_target = _normalize_profile_device_name(device_name)
-        matches = [
-            name for name in profiles
-            if _normalize_profile_device_name(name) == clean_target
-        ]
-        if len(matches) == 1:
-            key = matches[0]
-    if key is not None:
-        del profiles[key]
-        try:
-            _atomic_write_json(get_active_profiles_file(), profiles)
-        except Exception as e:
-            logger.warning(f"Could not clear active profile: {e}")
-            return False
+    active_file = get_active_profiles_file()
+    with _locked_json_file(active_file):
+        profiles = get_all_active_profiles()
+        key = device_name if device_name in profiles else None
+        if key is None:
+            clean_target = _normalize_profile_device_name(device_name)
+            matches = [
+                name for name in profiles
+                if _normalize_profile_device_name(name) == clean_target
+            ]
+            if len(matches) == 1:
+                key = matches[0]
+        if key is not None:
+            del profiles[key]
+            try:
+                _atomic_write_json(active_file, profiles)
+            except Exception as e:
+                logger.warning(f"Could not clear active profile: {e}")
+                return False
     _sync_input_remapper_autoload(device_name, None, ir_key=autoload_key)
     return True
 
@@ -258,42 +317,56 @@ def sanitize_filename(name: str) -> str:
 def get_device_presets_dir(
     device_name: str,
     preferred_dir_name: Optional[str] = None,
+    create: bool = True,
 ) -> Path:
     """Returns the specific device preset subfolder, resolving existing directories or creating clean one."""
     base = get_presets_base_dir()
+    base_resolved = base.resolve()
     clean_dev_input = sanitize_filename(device_name) or "Razer Device"
     # 1. Exact match
     pdir = base / clean_dev_input
-    if pdir.exists():
+    if pdir.exists() and pdir.resolve().is_relative_to(base_resolved):
         return pdir
     if preferred_dir_name:
         clean_pref = sanitize_filename(preferred_dir_name)
-        if clean_pref and (base / clean_pref).exists():
+        if clean_pref and (base / clean_pref).exists() and (base / clean_pref).resolve().is_relative_to(base_resolved):
             return base / clean_pref
     # 2. Match clean name
     from strop_core.device import clean_device_display_name
     clean_name = sanitize_filename(clean_device_display_name(device_name)) or clean_dev_input
     pdir_clean = base / clean_name
-    if pdir_clean.exists():
+    if pdir_clean.exists() and pdir_clean.resolve().is_relative_to(base_resolved):
         return pdir_clean
-    # 3. Fuzzy search existing directories
-    clean_target = clean_dev_input.lower().replace("razer", "").replace("_", " ").strip()
-    if base.exists():
-        for sub in base.iterdir():
-            if sub.is_dir():
-                clean_sub = sub.name.lower().replace("razer", "").replace("_", " ").strip()
-                if clean_target and (clean_target in clean_sub or clean_sub in clean_target):
-                    return sub
-    # 4. Default: Create preferred or clean path
+    # 3. Deterministic normalized search over existing directories
+    clean_target = _normalize_profile_device_name(clean_dev_input)
+    if base.exists() and clean_target:
+        exact_norm_matches: List[Path] = []
+        sub_matches: List[Path] = []
+        for sub in sorted(base.iterdir(), key=lambda p: p.name.casefold()):
+            if not sub.is_dir():
+                continue
+            clean_sub = _normalize_profile_device_name(sub.name)
+            if not clean_sub:
+                continue
+            if clean_target == clean_sub:
+                exact_norm_matches.append(sub)
+            elif clean_target in clean_sub or clean_sub in clean_target:
+                sub_matches.append(sub)
+        if exact_norm_matches:
+            return exact_norm_matches[0]
+        if len(sub_matches) == 1:
+            return sub_matches[0]
+    # 4. Default: Create preferred or clean path (only when create=True)
     default_dir_name = sanitize_filename(preferred_dir_name) if preferred_dir_name else ""
     target = base / (default_dir_name or clean_name)
-    target.mkdir(parents=True, exist_ok=True)
+    if create:
+        target.mkdir(parents=True, exist_ok=True)
     return target
 
 
 def list_device_presets(device_name: str) -> List[str]:
     """Returns a sorted list of preset names (without .json) for a device."""
-    pdir = get_device_presets_dir(device_name)
+    pdir = get_device_presets_dir(device_name, create=False)
     if not pdir.exists():
         return []
     presets = []
@@ -334,7 +407,8 @@ def serialize_preset_data(
         mapping_type = "analog" if s.get("mapping_type") == "analog" else "key_macro"
 
         # Determine origin_hash and input_combination for this key/event
-        input_type = int(s.get("input_type", 1))
+        raw_input_type = s.get("input_type")
+        input_type = int(raw_input_type) if raw_input_type is not None else 1
         if "combo" in s and s["combo"]:
             input_comb = [
                 {
@@ -367,7 +441,7 @@ def serialize_preset_data(
             "input_combination": input_comb,
             "target_uinput": target_uinput,
             "output_symbol": out_sym,
-            "name": s["name"],
+            "name": s.get("name") or kid,
             "mapping_type": mapping_type
         }
         if output_type is not None and output_code is not None:
@@ -586,14 +660,16 @@ def _reset_dbus_cache() -> None:
 
 def _get_input_remapper_proxy():
     """Return a cached dasbus proxy for input-remapper's Control service."""
-    global _dbus_proxy
-    bus = _get_system_bus()
+    global _dbus_bus, _dbus_proxy
     with _dbus_lock:
+        if _dbus_bus is None:
+            from dasbus.connection import SystemMessageBus
+            _dbus_bus = SystemMessageBus()
         if _dbus_proxy is None:
             from dasbus.identifier import DBusServiceIdentifier
             service = DBusServiceIdentifier(
                 namespace=("inputremapper", "Control"),
-                message_bus=bus,
+                message_bus=_dbus_bus,
             )
             _dbus_proxy = service.get_proxy()
         return _dbus_proxy
@@ -719,7 +795,11 @@ def run_profile_operation_async(
 def check_profile_state_async(device_name: str, callback, schedule_on_main) -> threading.Thread:
     """Query backend injection state off-thread and deliver running/stopped/unknown."""
     def worker():
-        state = get_injection_state(device_name)
+        try:
+            state = get_injection_state(device_name)
+        except Exception as exc:
+            logger.debug(f"Profile state check failed unexpectedly for {device_name!r}: {exc}")
+            state = "unknown"
 
         def deliver():
             callback(state)
@@ -742,7 +822,7 @@ def apply_profile(device_name: str, preset_name: str) -> ProfileOperationResult:
     if not ctrl_bin:
         return ProfileOperationResult("failed", "input-remapper-control is not installed.")
 
-    preset_path = get_device_presets_dir(device_name) / f"{clean_preset}.json"
+    preset_path = get_device_presets_dir(device_name, create=False) / f"{clean_preset}.json"
     if load_preset_file(preset_path) is None:
         return ProfileOperationResult("failed", f"Preset file is missing or invalid: {preset_path.name}")
 

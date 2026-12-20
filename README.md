@@ -27,7 +27,7 @@ Download the latest verified package and release artifacts from the [Strop relea
 
 ```bash
 # Example: install the current Debian package
-sudo apt install ./strop_1.3.2_all.deb
+sudo apt install ./strop_1.3.3_all.deb
 ```
 
 For setup steps and troubleshooting, see [docs/USER_GUIDE.md](docs/USER_GUIDE.md) and [docs/SUPPORT.md](docs/SUPPORT.md).
@@ -139,7 +139,7 @@ Open dedicated studios for hardware-specific layouts and device controls:
 
 ## 📦 Installation & Packaging
 
-**Ready Now (`v1.3.2`)**:
+**Ready Now (`v1.3.3`)**:
 - **Debian / Ubuntu (`.deb`)**: Ubuntu 24.04 LTS / 25.x / 26.04 LTS (GNOME, KDE/Kubuntu, Cinnamon, MATE, XFCE), Linux Mint 22+, Pop!_OS 24.04+, Debian 13 (Trixie)+.
 - **Arch / CachyOS (`.pkg.tar.zst`)**: CachyOS, Arch Linux, EndeavourOS, Garuda, Manjaro.
 - **Desktop Environments**: GNOME, KDE Plasma 6 (Wayland & X11), XFCE, Cinnamon, MATE, LXQt.
@@ -147,7 +147,7 @@ Open dedicated studios for hardware-specific layouts and device controls:
 
 ### Install Debian Package (.deb)
 
-Download `strop_1.3.2_all.deb`, `strop_1.3.2.tar.gz`, and `SHA256SUMS` from the [Strop 1.3.2 release](https://github.com/dedmo399/strop/releases/tag/v1.3.2) into the same directory. Verify both downloads before installation:
+Download `strop_1.3.3_all.deb`, `strop_1.3.3.tar.gz`, and `SHA256SUMS` from the [Strop 1.3.3 release](https://github.com/dedmo399/strop/releases/tag/v1.3.3) into the same directory. Verify both downloads before installation:
 
 ```bash
 sha256sum --check SHA256SUMS
@@ -158,7 +158,7 @@ Both files should report `OK`. Checksums detect corrupted or changed downloads; 
 Install the verified Debian package with `apt`:
 
 ```bash
-sudo apt install ./strop_1.3.2_all.deb
+sudo apt install ./strop_1.3.3_all.deb
 ```
 
 To build fresh `.deb` and `.tar.gz` release artifacts at any time:
@@ -180,7 +180,7 @@ Build the package natively on Arch / CachyOS (or via Docker/Podman on Debian/Ubu
 Install the generated package with `pacman`:
 
 ```bash
-sudo pacman -U ./strop-1.3.2-1-any.pkg.tar.zst
+sudo pacman -U ./strop-1.3.3-1-any.pkg.tar.zst
 ```
 
 For full remapping and OpenRazer RGB/DPI support on Arch / CachyOS, also install optional packages (e.g. via `paru` or `yay`):
@@ -217,7 +217,7 @@ For setup and troubleshooting, read the [user guide](docs/USER_GUIDE.md) and [su
 
 ## 📜 Version & License
 
-- **Version**: `1.3.2`
+- **Version**: `1.3.3`
 - **License**: [GNU General Public License v3.0 or later](LICENSES.md) (`GPL-3.0-or-later`); full license text: [LICENSE](LICENSE).
 
 Maintained by Strop Contributors. Source and issue tracking: [dedmo399/strop](https://github.com/dedmo399/strop).

@@ -711,15 +711,20 @@ class LightingStudioWindow(Gtk.ApplicationWindow):
     # ------------------------------------------------------------------
     # State & Event Handlers
     # ------------------------------------------------------------------
-    def _switch_category(self, category: str) -> None:
+    def _switch_category(self, category: str, preferred_device: Optional[str] = None) -> None:
         if category not in DEVICE_CATEGORIES:
             return
         self.active_category = category
         self._last_hw_push_state = None
-        for dev in getattr(self, "connected_devices", []):
-            if _category_for_device_name(dev.get("name", "")) == category:
-                self.active_device_name = dev["name"]
-                break
+        if preferred_device:
+            self.active_device_name = preferred_device
+        else:
+            matched_dev = None
+            for dev in getattr(self, "connected_devices", []):
+                if _category_for_device_name(dev.get("name", "")) == category:
+                    matched_dev = dev["name"]
+                    break
+            self.active_device_name = matched_dev
         for cid, btn in self.cat_buttons.items():
             if cid == category:
                 btn.add_css_class("active")
@@ -781,6 +786,7 @@ class LightingStudioWindow(Gtk.ApplicationWindow):
             all_devices=self.controller.sync_all_devices,
             controller=self.controller,
             reset_first=True,
+            active_category=self.active_category,
         )
         self.toast.show_message("Cleared all zone overlays and reset hardware matrix", icon="🧹")
 
@@ -829,7 +835,19 @@ class LightingStudioWindow(Gtk.ApplicationWindow):
         layers = self.controller.get_active_layers(self.active_category)
         if index > 0 and index < len(layers):
             layers.pop(index)
-            self.active_layer_index = max(0, self.active_layer_index - 1)
+            if index <= self.active_layer_index:
+                self.active_layer_index = max(0, self.active_layer_index - 1)
+            else:
+                self.active_layer_index = max(0, min(self.active_layer_index, len(layers) - 1))
+            if len(layers) <= 1:
+                self.controller.whole_device_mode[self.active_category] = True
+                self._updating_controls = True
+                try:
+                    self.btn_whole_device.set_active(True)
+                finally:
+                    self._updating_controls = False
+            self._last_hw_push_state = None
+            save_lighting_settings(self.controller)
             self._rebuild_layers_list_ui()
             self._rebuild_effect_params_ui()
 
@@ -871,6 +889,7 @@ class LightingStudioWindow(Gtk.ApplicationWindow):
             all_devices=self.controller.sync_all_devices,
             controller=self.controller,
             reset_first=True,
+            active_category=self.active_category,
         )
 
     def _set_effect_param(self, key: str, value: Any) -> None:
@@ -1044,7 +1063,7 @@ class LightingStudioWindow(Gtk.ApplicationWindow):
         self._last_hw_push_state = None
         frame = self.controller.render_device_frame(self.active_category)
         nodes = self.controller.topologies[self.active_category]
-        if self.hw_engine.is_available:
+        if self.hw_engine.ensure_connected():
             self.hw_engine.queue_frame_push(
                 nodes,
                 frame,
@@ -1052,6 +1071,7 @@ class LightingStudioWindow(Gtk.ApplicationWindow):
                 all_devices=self.controller.sync_all_devices,
                 controller=self.controller,
                 reset_first=True,
+                active_category=self.active_category,
             )
             self._last_hw_push_state = (
                 self.active_category,
@@ -1088,6 +1108,7 @@ class LightingStudioWindow(Gtk.ApplicationWindow):
                         all_devices=self.controller.sync_all_devices,
                         controller=self.controller,
                         reset_first=False,
+                        active_category=self.active_category,
                     )
         return True
 
@@ -1114,12 +1135,18 @@ class LightingStudioApp(Gtk.Application):
         self.activate()
         return 0
 
+    def _on_window_destroyed(self, _window) -> None:
+        self.window = None
+
     def _on_activate(self, app: Gtk.Application) -> None:
         if self.window is None:
             self.window = LightingStudioWindow(self, device_override=self.device_override)
+            self.window.connect("destroy", self._on_window_destroyed)
         elif self.device_override:
-            self.window.active_device_name = self.device_override
-            self.window._switch_category(_category_for_device_name(self.device_override))
+            self.window._switch_category(
+                _category_for_device_name(self.device_override),
+                preferred_device=self.device_override,
+            )
         self.window.present()
 
 

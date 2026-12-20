@@ -109,11 +109,12 @@ class TrayController:
         return device.get("archetype", "").startswith("KEYPAD_")
 
     def launch(self, script, device=None):
+        from strop_core.hud import spawn_reaped_process
         command = [sys.executable, str(Path(__file__).resolve().parent.parent / script)]
         if device:
             command.extend(["--device", device])
         try:
-            subprocess.Popen(command)
+            spawn_reaped_process(command)
         except OSError as error:
             self.notify("Could not launch Strop window", str(error))
 

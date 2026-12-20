@@ -205,8 +205,13 @@ os._exit(0)
 """
     sender = None
     try:
-        sender = subprocess.Popen([sys.executable, "-c", script,
-                                   f"Razer Tartarus Pro shutdown {attempt}"])
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        env = dict(os.environ)
+        env["PYTHONPATH"] = f"{repo_root}:{env['PYTHONPATH']}" if env.get("PYTHONPATH") else repo_root
+        sender = subprocess.Popen(
+            [sys.executable, "-c", script, f"Razer Tartarus Pro shutdown {attempt}"],
+            env=env,
+        )
         until(lambda: sender.poll() is not None)
         assert sender.returncode == 0
         until(lambda: received == ["quit"])

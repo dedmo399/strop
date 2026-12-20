@@ -24,27 +24,24 @@ from strop_core.catalog import (
 )
 
 
-def launch_for_device(device_name: str):
-    dev_info = get_device_by_name(device_name)
+def launch_for_device(device_name: str, extra_args=None):
     archetype = get_archetype_for_device(device_name)
-    
-    # Pass --device to target studio entrypoint
-    sys.argv = [sys.argv[0], f"--device={device_name}"]
+    argv = list(extra_args) if extra_args else []
 
     # 1. Keypads
     if archetype in [KEYPAD_TARTARUS, KEYPAD_ORBWEAVER, KEYPAD_NOSTROMO]:
         from strop_keypad import main as keypad_main
-        return keypad_main()
+        return keypad_main(argv=argv, device_override=device_name)
 
     # 2. Mice
     elif archetype in [MOUSE_NAGA_MMO, MOUSE_NAGA_HEX, MOUSE_BASILISK_FPS, MOUSE_FPS, MOUSE_AMBI]:
         from strop_mouse import main as mouse_main
-        return mouse_main()
+        return mouse_main(argv=argv, device_override=device_name)
 
     # 3. Keyboards (Full, TKL, 75%, 60%, Blade)
     else:
         from strop_keyboard import main as keyboard_main
-        return keyboard_main()
+        return keyboard_main(argv=argv, device_override=device_name)
 
 
 
@@ -57,9 +54,9 @@ def main():
     target = args.device or "Razer Tartarus Pro"
     if args.lighting:
         from strop_lighting import main as lighting_main
-        return lighting_main([f"--device={target}"])
+        return lighting_main([f"--device={target}"] + unknown)
 
-    return launch_for_device(target)
+    return launch_for_device(target, extra_args=unknown)
 
 
 if __name__ == "__main__":

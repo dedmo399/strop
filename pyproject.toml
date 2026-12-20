@@ -47,6 +47,19 @@ version = { attr = "strop_core.__version__" }
 [tool.setuptools.packages.find]
 include = ["strop_core*"]
 
+[tool.setuptools.data-files]
+"share/strop/assets" = ["assets/strop_icon.png"]
+"share/strop/assets/icons" = [
+    "assets/icons/strop_16x16.png",
+    "assets/icons/strop_24x24.png",
+    "assets/icons/strop_32x32.png",
+    "assets/icons/strop_48x48.png",
+    "assets/icons/strop_64x64.png",
+    "assets/icons/strop_128x128.png",
+    "assets/icons/strop_256x256.png",
+    "assets/icons/strop_512x512.png",
+]
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]

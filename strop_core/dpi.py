@@ -247,27 +247,42 @@ def load_mouse_settings(
 
 def save_mouse_settings(device_name: str, settings: MouseSensorSettings) -> bool:
     """Persists MouseSensorSettings for device_name to ~/.config/strop/mouse_settings.json."""
+    from strop_core.presets import _locked_json_file
     clean_name = clean_device_display_name(device_name)
-    all_data = _read_all_mouse_settings()
-    prev = all_data.get(clean_name, {}) if isinstance(all_data.get(clean_name), dict) else {}
-    saved_plate = settings.side_plate if settings.side_plate is not None else prev.get("side_plate")
-    payload: Dict[str, Any] = {
-        "dpi_x": int(settings.dpi_x),
-        "dpi_y": int(settings.dpi_y),
-        "linked_xy": bool(settings.linked_xy),
-        "active_stage": int(settings.active_stage),
-        "stages": [[int(sx), int(sy)] for sx, sy in settings.stages],
-        "poll_rate": int(settings.poll_rate),
-    }
-    if isinstance(saved_plate, str) and saved_plate.strip():
-        payload["side_plate"] = saved_plate.strip()
-    all_data[clean_name] = payload
-    try:
-        _atomic_write_json(get_mouse_settings_file(), all_data)
-        return True
-    except Exception as e:
-        logger.warning(f"Failed to save mouse settings for {clean_name}: {e}")
-        return False
+    target_norm = device_model_name(clean_name).casefold().replace("_", " ").strip()
+    settings_file = get_mouse_settings_file()
+    with _locked_json_file(settings_file):
+        all_data = _read_all_mouse_settings()
+        prev = all_data.get(clean_name, {}) if isinstance(all_data.get(clean_name), dict) else {}
+        stale_keys = [
+            k for k in list(all_data.keys())
+            if k != clean_name
+            and device_model_name(k).casefold().replace("_", " ").strip() == target_norm
+        ]
+        if not prev and stale_keys:
+            matched_prev = all_data.get(stale_keys[0], {})
+            if isinstance(matched_prev, dict):
+                prev = matched_prev
+        for k in stale_keys:
+            all_data.pop(k, None)
+        saved_plate = settings.side_plate if settings.side_plate is not None else prev.get("side_plate")
+        payload: Dict[str, Any] = {
+            "dpi_x": int(settings.dpi_x),
+            "dpi_y": int(settings.dpi_y),
+            "linked_xy": bool(settings.linked_xy),
+            "active_stage": int(settings.active_stage),
+            "stages": [[int(sx), int(sy)] for sx, sy in settings.stages],
+            "poll_rate": int(settings.poll_rate),
+        }
+        if isinstance(saved_plate, str) and saved_plate.strip():
+            payload["side_plate"] = saved_plate.strip()
+        all_data[clean_name] = payload
+        try:
+            _atomic_write_json(settings_file, all_data)
+            return True
+        except Exception as e:
+            logger.warning(f"Failed to save mouse settings for {clean_name}: {e}")
+            return False
 
 
 class RazerDPIEngine:
@@ -276,23 +291,27 @@ class RazerDPIEngine:
     mouse DPI, DPI stages, and polling rate.
     """
     def __init__(self):
+        import threading
+        self._lock = threading.RLock()
         self._manager = None
         self._connected = False
         self._init_openrazer()
 
     def _init_openrazer(self):
-        try:
-            import openrazer.client
-            self._manager = openrazer.client.DeviceManager()
-            self._connected = True
-        except Exception as e:
-            logger.debug(f"OpenRazer client unavailable: {e}")
-            self._manager = None
-            self._connected = False
+        with self._lock:
+            try:
+                import openrazer.client
+                self._manager = openrazer.client.DeviceManager()
+                self._connected = True
+            except Exception as e:
+                logger.debug(f"OpenRazer client unavailable: {e}")
+                self._manager = None
+                self._connected = False
 
     @property
     def is_available(self) -> bool:
-        return self._connected and self._manager is not None
+        with self._lock:
+            return self._connected and self._manager is not None
 
     def get_razer_mouse(self, device_name: str, pid: Optional[int] = None):
         """
@@ -301,23 +320,24 @@ class RazerDPIEngine:
         2. Exact normalized model name match
         3. Normalized substring match on mouse devices
         """
-        if not self.is_available:
-            self._init_openrazer()
-        if not self._manager:
-            return None
-
-        try:
-            devices = list(self._manager.devices)
-        except Exception:
-            self._connected = False
-            self._manager = None
-            self._init_openrazer()
+        with self._lock:
+            if not self.is_available:
+                self._init_openrazer()
             if not self._manager:
                 return None
+
             try:
                 devices = list(self._manager.devices)
             except Exception:
-                return None
+                self._connected = False
+                self._manager = None
+                self._init_openrazer()
+                if not self._manager:
+                    return None
+                try:
+                    devices = list(self._manager.devices)
+                except Exception:
+                    return None
 
         target_pid = pid
         if target_pid is None and device_name:
@@ -377,19 +397,21 @@ class RazerDPIEngine:
         avail_dpi_list: List[int] = []
         if has_avail_dpi:
             try:
-                avail_dpi_list = [int(x) for x in dev.available_dpi]
+                avail_dpi_list = [int(x) for x in dev.available_dpi if int(x) > 0]
             except Exception:
                 avail_dpi_list = []
 
         max_dpi = DEFAULT_MAX_DPI
+        raw_max = 0
         if has_dpi:
             try:
                 raw_max = int(dev.max_dpi)
                 if raw_max > 0:
                     max_dpi = raw_max
             except Exception:
-                if avail_dpi_list:
-                    max_dpi = max(avail_dpi_list)
+                raw_max = 0
+        if (not has_dpi or raw_max <= 0) and avail_dpi_list:
+            max_dpi = max(avail_dpi_list)
 
         min_dpi = min(avail_dpi_list) if avail_dpi_list else MIN_DPI
 
@@ -637,12 +659,24 @@ class RazerDPIEngine:
 
         messages: List[str] = []
         overall_ok = True
+        applied_any = False
         applied_dpi = caps.current_dpi
         applied_poll = caps.current_poll_rate
+
+        # Apply DPI stages BEFORE active DPI so setting dpi_stages does not
+        # overwrite a custom active (dpi_x, dpi_y) value.
+        if caps.has_dpi_stages:
+            stages_ok = self.apply_dpi_stages(
+                device_name, settings.active_stage, settings.stages, pid=pid, dev=dev, caps=caps
+            )
+            if not stages_ok:
+                overall_ok = False
+                messages.append("Failed to update DPI stages")
 
         if caps.has_dpi:
             dpi_res = self.apply_dpi(device_name, settings.dpi_x, dpi_y, pid=pid, dev=dev, caps=caps)
             if dpi_res.success and dpi_res.dpi:
+                applied_any = True
                 applied_dpi = dpi_res.dpi
                 settings.dpi_x, settings.dpi_y = applied_dpi
                 dpi_str = (
@@ -655,10 +689,8 @@ class RazerDPIEngine:
                 overall_ok = False
                 messages.append(dpi_res.message)
 
-        if caps.has_dpi_stages:
-            self.apply_dpi_stages(device_name, settings.active_stage, settings.stages, pid=pid, dev=dev, caps=caps)
-
         if caps.has_poll_rate and settings.poll_rate:
+            applied_any = True
             if caps.current_poll_rate != settings.poll_rate:
                 poll_res = self.apply_poll_rate(device_name, settings.poll_rate, pid=pid, dev=dev, caps=caps)
                 if poll_res.success and poll_res.poll_rate:
@@ -671,7 +703,17 @@ class RazerDPIEngine:
                 applied_poll = caps.current_poll_rate
                 messages.append(f"{applied_poll} Hz")
 
-        save_mouse_settings(device_name, settings)
+        saved_ok = save_mouse_settings(device_name, settings)
+        if not saved_ok:
+            messages.append("Settings applied but could not be saved to disk")
+
+        if not applied_any:
+            return SensorOperationResult(
+                success=False,
+                message=f"{caps.device_name}: No configurable DPI or polling rate features reported by OpenRazer.",
+                dpi=applied_dpi,
+                poll_rate=applied_poll,
+            )
 
         if overall_ok:
             summary = " · ".join(messages) if messages else "Sensor settings applied"
@@ -689,12 +731,15 @@ class RazerDPIEngine:
         )
 
 
+import threading as _threading
+_dpi_engine_lock = _threading.Lock()
 _dpi_engine: Optional[RazerDPIEngine] = None
 
 
 def get_dpi_engine() -> RazerDPIEngine:
     """Returns the shared RazerDPIEngine singleton."""
     global _dpi_engine
-    if _dpi_engine is None:
-        _dpi_engine = RazerDPIEngine()
-    return _dpi_engine
+    with _dpi_engine_lock:
+        if _dpi_engine is None:
+            _dpi_engine = RazerDPIEngine()
+        return _dpi_engine

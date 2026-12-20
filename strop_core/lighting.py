@@ -1706,15 +1706,19 @@ class LightingStudioController:
             base.runtime = EffectRuntimeState()
             self.device_layers[cat] = [base]
 
+    def _resolve_node(self, category: str, node_id: str) -> Optional[LEDNode]:
+        nodes = self.topologies.get(category, [])
+        node = next((n for n in nodes if n.id == node_id), None)
+        if node is None and nodes:
+            node = nodes[len(nodes) // 2]
+        return node
+
     def trigger_press(self, category: str, node_id: str, t: Optional[float] = None) -> None:
         """Records a key/button actuation event for reactive effects (Ripple, Reactive, Ripple Line, Heatmap)."""
         ts = self.master_clock if t is None else float(t)
         target_cats = DEVICE_CATEGORIES if self.sync_all_devices else (category,)
         for cat in target_cats:
-            nodes = self.topologies.get(cat, [])
-            node = next((n for n in nodes if n.id == node_id), None)
-            if node is None and nodes:
-                node = nodes[len(nodes) // 2]
+            node = self._resolve_node(cat, node_id)
             if node is None:
                 continue
             for layer in self.device_layers.get(cat, []):
@@ -1739,8 +1743,10 @@ class LightingStudioController:
         ts = self.master_clock if t is None else float(t)
         target_cats = DEVICE_CATEGORIES if self.sync_all_devices else (category,)
         for cat in target_cats:
+            node = self._resolve_node(cat, node_id)
+            resolved_id = node.id if node is not None else node_id
             for layer in self.device_layers.get(cat, []):
-                ev = layer.runtime.active_keys.pop(node_id, None)
+                ev = layer.runtime.active_keys.pop(resolved_id, None)
                 if ev is not None:
                     ev.released_at = ts
 
@@ -1764,7 +1770,7 @@ class LightingStudioController:
         cat = category if category in self.topologies else "keyboard"
         nodes = self.topologies[cat]
         clock_t = self.master_clock if t is None else float(t)
-        scaled_dt = dt * max(0.5, min(3.0, self.global_speed))
+        scaled_dt = max(0.0, float(dt))
 
         frame: Dict[str, RGBTuple] = {n.id: (0, 0, 0) for n in nodes}
         layers = self.device_layers.get(cat, [])
@@ -1876,8 +1882,10 @@ class RazerLightingEngine:
     Falls back gracefully if OpenRazer is not running or device does not support matrix fx.
     """
     def __init__(self):
+        self._dbus_lock = threading.RLock()
         self._manager = None
         self._connected = False
+        self._last_dbus_error_log = 0.0
         self._last_static_colors: Dict[str, RGBTuple] = {}
         self._worker_lock = threading.Lock()
         self._worker_event = threading.Event()
@@ -1886,75 +1894,91 @@ class RazerLightingEngine:
         self._init_openrazer()
 
     def _init_openrazer(self):
-        try:
-            import openrazer.client
-            self._manager = openrazer.client.DeviceManager()
-            self._connected = True
-        except Exception:
-            self._manager = None
+        with self._dbus_lock:
+            try:
+                import openrazer.client
+                self._manager = openrazer.client.DeviceManager()
+                self._connected = True
+            except Exception:
+                self._manager = None
+                self._connected = False
+
+    def _handle_dbus_error(self, context: str, exc: Exception) -> None:
+        now = time.monotonic()
+        with self._dbus_lock:
             self._connected = False
+            self._manager = None
+            should_log = (now - self._last_dbus_error_log) >= 5.0
+            if should_log:
+                self._last_dbus_error_log = now
+        if should_log:
+            logger.warning(f"OpenRazer lighting error ({context}): {exc}")
+
+    def ensure_connected(self) -> bool:
+        with self._dbus_lock:
+            if not self.is_available:
+                self._init_openrazer()
+            return self.is_available
 
     @property
     def is_available(self) -> bool:
-        return self._connected and self._manager is not None
+        with self._dbus_lock:
+            return self._connected and self._manager is not None
 
     def _get_openrazer_devices(self) -> List[Any]:
-        if not self.is_available:
-            self._init_openrazer()
-        if not self._manager:
-            return []
-        try:
-            return list(self._manager.devices)
-        except Exception:
-            self._connected = False
-            self._manager = None
-            self._init_openrazer()
+        with self._dbus_lock:
+            if not self.is_available:
+                self._init_openrazer()
             if not self._manager:
                 return []
             try:
                 return list(self._manager.devices)
-            except Exception:
-                return []
+            except Exception as exc:
+                self._handle_dbus_error("enumerate devices", exc)
+                self._init_openrazer()
+                if not self._manager:
+                    return []
+                try:
+                    return list(self._manager.devices)
+                except Exception as exc2:
+                    self._handle_dbus_error("enumerate devices retry", exc2)
+                    return []
 
     def get_razer_device(self, device_name: str):
         """Finds the openrazer device matching the target name."""
-        devices = self._get_openrazer_devices()
-        if not devices:
+        with self._dbus_lock:
+            devices = self._get_openrazer_devices()
+            if not devices:
+                return None
+
+            clean_target = device_name.lower().replace("razer", "").replace("_", " ").strip()
+            for dev in devices:
+                dev_clean = dev.name.lower().replace("razer", "").replace("_", " ").strip()
+                if clean_target in dev_clean or dev_clean in clean_target:
+                    return dev
             return None
 
-        clean_target = device_name.lower().replace("razer", "").replace("_", " ").strip()
-        for dev in devices:
-            dev_clean = dev.name.lower().replace("razer", "").replace("_", " ").strip()
-            if clean_target in dev_clean or dev_clean in clean_target:
-                return dev
-        return None
-
-    def apply_device_lighting(
+    def _apply_static_color_to_device(
         self,
-        device_name: str,
-        color: Tuple[int, int, int] = COLOR_STOCK_GREEN,
+        dev: Any,
+        color: Tuple[int, int, int],
+        label: Optional[str] = None,
     ) -> bool:
-        """
-        Sets all LEDs on target Razer device to solid color.
-        Supports static effect directly or fills advanced LED matrix.
-        """
-        dev = self.get_razer_device(device_name)
-        if not dev or not hasattr(dev, "fx"):
+        """Apply a solid color with static -> misc -> advanced.matrix fallback."""
+        if not dev or not hasattr(dev, "fx") or dev.fx is None:
             return False
 
         try:
-            # 1. Try built-in static effect first
             if hasattr(dev.fx, "static"):
                 dev.fx.static(*color)
                 return True
-            elif hasattr(dev.fx, "misc") and hasattr(dev.fx.misc, "set_static_effect"):
+            if hasattr(dev.fx, "misc") and hasattr(dev.fx.misc, "set_static_effect"):
                 dev.fx.misc.set_static_effect(*color)
                 return True
         except Exception:
             pass
 
-        # 2. Fall back to drawing full matrix
-        if hasattr(dev.fx, "advanced"):
+        if hasattr(dev.fx, "advanced") and dev.fx.advanced is not None:
             try:
                 adv = dev.fx.advanced
                 rows = adv.rows
@@ -1966,9 +1990,23 @@ class RazerLightingEngine:
                 adv.draw()
                 return True
             except Exception as e:
-                logger.warning(f"Failed to draw matrix lighting on {device_name}: {e}")
+                dev_label = label or getattr(dev, "name", "unknown")
+                logger.warning(f"Failed to draw matrix lighting on {dev_label}: {e}")
 
         return False
+
+    def apply_device_lighting(
+        self,
+        device_name: str,
+        color: Tuple[int, int, int] = COLOR_STOCK_GREEN,
+    ) -> bool:
+        """
+        Sets all LEDs on target Razer device to solid color.
+        Supports static effect directly or fills advanced LED matrix.
+        """
+        with self._dbus_lock:
+            dev = self.get_razer_device(device_name)
+            return self._apply_static_color_to_device(dev, color, label=device_name)
 
     def apply_all_connected_devices_lighting(
         self,
@@ -1977,29 +2015,16 @@ class RazerLightingEngine:
         """
         Applies solid color to every connected Razer device found by OpenRazer.
         """
-        devices = self._get_openrazer_devices()
-        if not devices:
-            return False
+        with self._dbus_lock:
+            devices = self._get_openrazer_devices()
+            if not devices:
+                return False
 
-        success = True
-        for dev in devices:
-            try:
-                if hasattr(dev, "fx") and hasattr(dev.fx, "static"):
-                    dev.fx.static(*color)
-                elif hasattr(dev, "fx") and hasattr(dev.fx, "misc") and hasattr(dev.fx.misc, "set_static_effect"):
-                    dev.fx.misc.set_static_effect(*color)
-                elif hasattr(dev, "fx") and hasattr(dev.fx, "advanced"):
-                    adv = dev.fx.advanced
-                    for r in range(adv.rows):
-                        for c in range(adv.cols):
-                            adv.matrix[r, c] = color
-                    adv.draw()
-                else:
+            success = True
+            for dev in devices:
+                if not self._apply_static_color_to_device(dev, color):
                     success = False
-            except Exception as e:
-                logger.warning(f"Failed to set lighting for {dev.name}: {e}")
-                success = False
-        return success
+            return success
 
     @staticmethod
     def _infer_device_category(dev_name: str) -> str:
@@ -2060,47 +2085,48 @@ class RazerLightingEngine:
         Clears any active lighting effect and zeroes the hardware matrix on target device(s)
         so previous profiles never combine with newly applied profiles.
         """
-        devices = self._get_openrazer_devices()
-        if not devices:
-            return False
+        with self._dbus_lock:
+            devices = self._get_openrazer_devices()
+            if not devices:
+                return False
 
-        targets = (
-            devices
-            if (all_devices or not device_name)
-            else [self.get_razer_device(device_name)]
-        )
-        targets = [d for d in targets if d is not None]
-        if not targets:
-            return False
+            targets = (
+                devices
+                if (all_devices or not device_name)
+                else [self.get_razer_device(device_name)]
+            )
+            targets = [d for d in targets if d is not None]
+            if not targets:
+                return False
 
-        with self._worker_lock:
-            self._last_static_colors.clear()
-        any_ok = False
-        for dev in targets:
-            try:
-                if hasattr(dev, "fx") and hasattr(dev.fx, "none"):
-                    try:
-                        if not hasattr(dev.fx, "has") or dev.fx.has("none"):
-                            dev.fx.none()
-                            any_ok = True
-                    except Exception:
-                        pass
-                adv = getattr(dev.fx, "advanced", None) if hasattr(dev, "fx") else None
-                if adv is not None and getattr(adv, "rows", None) and getattr(adv, "cols", None):
-                    if hasattr(adv.matrix, "reset"):
-                        adv.matrix.reset()
-                    else:
-                        for r in range(adv.rows):
-                            for c in range(adv.cols):
-                                adv.matrix[r, c] = (0, 0, 0)
-                    adv.draw()
-                    any_ok = True
-                elif hasattr(dev, "fx") and hasattr(dev.fx, "static"):
-                    dev.fx.static(0, 0, 0)
-                    any_ok = True
-            except Exception:
-                pass
-        return any_ok
+            with self._worker_lock:
+                self._last_static_colors.clear()
+            any_ok = False
+            for dev in targets:
+                try:
+                    if hasattr(dev, "fx") and hasattr(dev.fx, "none"):
+                        try:
+                            if not hasattr(dev.fx, "has") or dev.fx.has("none"):
+                                dev.fx.none()
+                                any_ok = True
+                        except Exception:
+                            pass
+                    adv = getattr(dev.fx, "advanced", None) if hasattr(dev, "fx") else None
+                    if adv is not None and getattr(adv, "rows", None) and getattr(adv, "cols", None):
+                        if hasattr(adv.matrix, "reset"):
+                            adv.matrix.reset()
+                        else:
+                            for r in range(adv.rows):
+                                for c in range(adv.cols):
+                                    adv.matrix[r, c] = (0, 0, 0)
+                        adv.draw()
+                        any_ok = True
+                    elif hasattr(dev, "fx") and hasattr(dev.fx, "static"):
+                        dev.fx.static(0, 0, 0)
+                        any_ok = True
+                except Exception as exc:
+                    self._handle_dbus_error(f"reset {getattr(dev, 'name', 'device')}", exc)
+            return any_ok
 
     def queue_frame_push(
         self,
@@ -2110,6 +2136,7 @@ class RazerLightingEngine:
         all_devices: bool = False,
         controller: Optional[LightingStudioController] = None,
         reset_first: bool = False,
+        active_category: Optional[str] = None,
     ) -> None:
         """
         Enqueues the latest lighting frame (and optional hardware reset) onto a single
@@ -2117,19 +2144,23 @@ class RazerLightingEngine:
         and old profile frames are immediately dropped when switching profiles.
         """
         device_frames: Dict[str, Tuple[List[LEDNode], Dict[str, RGBTuple]]] = {}
+        frame_copy = dict(frame)
         if controller is not None and all_devices:
             for cat in DEVICE_CATEGORIES:
-                device_frames[cat] = (
-                    controller.topologies[cat],
-                    controller.render_device_frame(cat),
-                )
+                if active_category and cat == active_category:
+                    device_frames[cat] = (nodes, frame_copy)
+                else:
+                    device_frames[cat] = (
+                        controller.topologies[cat],
+                        controller.render_device_frame(cat),
+                    )
 
         with self._worker_lock:
             # Preserve reset_first=True if an earlier unconsumed job requested a reset
             prev_reset = bool(self._pending_job and self._pending_job.get("reset_first"))
             self._pending_job = {
                 "nodes": nodes,
-                "frame": dict(frame),
+                "frame": frame_copy,
                 "device_name": device_name,
                 "all_devices": all_devices,
                 "device_frames": device_frames,
@@ -2160,8 +2191,8 @@ class RazerLightingEngine:
                         all_devices=bool(job.get("all_devices")),
                     )
                 self._push_frame_precomputed(job)
-            except Exception:
-                pass
+            except Exception as exc:
+                self._handle_dbus_error("worker loop", exc)
 
     @staticmethod
     def _pick_sample_color(dev_frame: Dict[str, RGBTuple]) -> RGBTuple:
@@ -2184,63 +2215,64 @@ class RazerLightingEngine:
         controller: Optional[LightingStudioController] = None,
         dedup_static: bool = False,
     ) -> bool:
-        devices = self._get_openrazer_devices()
-        if not devices:
-            return False
+        with self._dbus_lock:
+            devices = self._get_openrazer_devices()
+            if not devices:
+                return False
 
-        targets = (
-            devices
-            if (all_devices or not device_name)
-            else [self.get_razer_device(device_name)]
-        )
-        targets = [d for d in targets if d is not None]
-        if not targets:
-            return False
+            targets = (
+                devices
+                if (all_devices or not device_name)
+                else [self.get_razer_device(device_name)]
+            )
+            targets = [d for d in targets if d is not None]
+            if not targets:
+                return False
 
-        any_ok = False
-        for dev in targets:
-            try:
-                dname = getattr(dev, "name", "")
-                dev_cat = self._infer_device_category(dname)
-                if all_devices and device_frames and dev_cat in device_frames:
-                    dev_nodes, dev_frame = device_frames[dev_cat]
-                elif all_devices and controller is not None:
-                    dev_nodes = controller.topologies.get(dev_cat, nodes)
-                    dev_frame = controller.render_device_frame(dev_cat)
-                else:
-                    dev_nodes, dev_frame = nodes, frame
-
-                sample_color = self._pick_sample_color(dev_frame)
-
-                adv = getattr(dev.fx, "advanced", None) if hasattr(dev, "fx") else None
-                if adv is not None and getattr(adv, "rows", None) and getattr(adv, "cols", None):
-                    if hasattr(adv.matrix, "reset"):
-                        adv.matrix.reset()
+            any_ok = False
+            for dev in targets:
+                try:
+                    dname = getattr(dev, "name", "")
+                    dev_cat = self._infer_device_category(dname)
+                    if all_devices and device_frames and dev_cat in device_frames:
+                        dev_nodes, dev_frame = device_frames[dev_cat]
+                    elif all_devices and controller is not None:
+                        dev_nodes = controller.topologies.get(dev_cat, nodes)
+                        dev_frame = controller.render_device_frame(dev_cat)
                     else:
-                        for r in range(adv.rows):
-                            for c in range(adv.cols):
-                                adv.matrix[r, c] = (0, 0, 0)
-                    for n in dev_nodes:
-                        col = dev_frame.get(n.id, (0, 0, 0))
-                        self._write_node_to_matrix(adv, n, col)
-                    adv.draw()
-                    any_ok = True
-                elif hasattr(dev, "fx") and hasattr(dev.fx, "static"):
-                    should_push = True
-                    if dedup_static:
-                        with self._worker_lock:
-                            should_push = self._last_static_colors.get(dname) != sample_color
-                            if should_push:
-                                self._last_static_colors[dname] = sample_color
-                    if should_push:
-                        dev.fx.static(*sample_color)
-                    any_ok = True
-                elif hasattr(dev, "fx") and hasattr(dev.fx, "misc") and hasattr(dev.fx.misc, "set_static_effect"):
-                    dev.fx.misc.set_static_effect(*sample_color)
-                    any_ok = True
-            except Exception:
-                pass
-        return any_ok
+                        dev_nodes, dev_frame = nodes, frame
+
+                    sample_color = self._pick_sample_color(dev_frame)
+
+                    adv = getattr(dev.fx, "advanced", None) if hasattr(dev, "fx") else None
+                    if adv is not None and getattr(adv, "rows", None) and getattr(adv, "cols", None):
+                        if hasattr(adv.matrix, "reset"):
+                            adv.matrix.reset()
+                        else:
+                            for r in range(adv.rows):
+                                for c in range(adv.cols):
+                                    adv.matrix[r, c] = (0, 0, 0)
+                        for n in dev_nodes:
+                            col = dev_frame.get(n.id, (0, 0, 0))
+                            self._write_node_to_matrix(adv, n, col)
+                        adv.draw()
+                        any_ok = True
+                    elif hasattr(dev, "fx") and hasattr(dev.fx, "static"):
+                        should_push = True
+                        if dedup_static:
+                            with self._worker_lock:
+                                should_push = self._last_static_colors.get(dname) != sample_color
+                                if should_push:
+                                    self._last_static_colors[dname] = sample_color
+                        if should_push:
+                            dev.fx.static(*sample_color)
+                        any_ok = True
+                    elif hasattr(dev, "fx") and hasattr(dev.fx, "misc") and hasattr(dev.fx.misc, "set_static_effect"):
+                        dev.fx.misc.set_static_effect(*sample_color)
+                        any_ok = True
+                except Exception as exc:
+                    self._handle_dbus_error(f"push frame {getattr(dev, 'name', 'device')}", exc)
+            return any_ok
 
     def _push_frame_precomputed(self, job: Dict[str, Any]) -> bool:
         return self._write_frame_to_targets(

@@ -331,10 +331,17 @@ class KeypadMainWindow(BaseStudioWindow):
         for kid, s in self.state.items():
             s["output"] = ""
             s["custom_name"] = ""
+            s.pop("mapping_type", None)
             s["target"] = "mouse" if kid.startswith("scroll") else "keyboard"
+        if hasattr(self, "unrepresented_preset_entries"):
+            self.unrepresented_preset_entries = []
         if self.selected_key_id:
-            self.entry_output.set_text("")
-            self.entry_custom_label.set_text("")
+            self._updating_editor = True
+            try:
+                self.entry_output.set_text("")
+                self.entry_custom_label.set_text("")
+            finally:
+                self._updating_editor = False
         self._update_all_visuals()
         alert = Gtk.AlertDialog(
             message="Restored All Keys to Default",
@@ -349,8 +356,12 @@ class KeypadMainWindow(BaseStudioWindow):
             s["custom_name"] = ""
             s["target"] = "keyboard"
         if self.selected_key_id:
-            self.entry_output.set_text("disable")
-            self.entry_custom_label.set_text("")
+            self._updating_editor = True
+            try:
+                self.entry_output.set_text("disable")
+                self.entry_custom_label.set_text("")
+            finally:
+                self._updating_editor = False
         self._update_all_visuals()
         alert = Gtk.AlertDialog(
             message="All Keys Disabled",
@@ -381,8 +392,12 @@ class KeypadMainWindow(BaseStudioWindow):
                 self.state[kid]["target"] = "keyboard"
 
         if self.selected_key_id and self.selected_key_id.startswith("dpad-"):
-            self.entry_output.set_text(self.state[self.selected_key_id]["output"])
-            self.entry_custom_label.set_text("")
+            self._updating_editor = True
+            try:
+                self.entry_output.set_text(self.state[self.selected_key_id]["output"])
+                self.entry_custom_label.set_text("")
+            finally:
+                self._updating_editor = False
 
         self._update_all_visuals()
         alert = Gtk.AlertDialog(
@@ -417,8 +432,12 @@ class KeypadMainWindow(BaseStudioWindow):
                 self.state[kid]["custom_name"] = ""
                 self.state[kid]["target"] = "gamepad"
         if self.selected_key_id and self.selected_key_id.startswith("dpad-"):
-            self.entry_output.set_text(self.state[self.selected_key_id]["output"])
-            self.entry_custom_label.set_text("")
+            self._updating_editor = True
+            try:
+                self.entry_output.set_text(self.state[self.selected_key_id]["output"])
+                self.entry_custom_label.set_text("")
+            finally:
+                self._updating_editor = False
         self._update_all_visuals()
         alert = Gtk.AlertDialog(
             message="Mapped to Gamepad D-Pad Buttons",
@@ -438,22 +457,15 @@ def on_activate(app):
     win.present()
 
 
-def main():
-    import argparse
-    parser = argparse.ArgumentParser(description="Strop Keypad Remap Studio")
-    parser.add_argument("--device", "-d", type=str, default=None, help="Target Razer Keypad model")
-    args, unknown = parser.parse_known_args()
-
-    app = Gtk.Application(
-        application_id="com.razer.strop",
-        flags=Gio.ApplicationFlags.NON_UNIQUE
+def main(argv=None, device_override=None):
+    from strop_core.studio_base import run_studio_app
+    return run_studio_app(
+        KeypadMainWindow,
+        description="Strop Keypad Remap Studio",
+        device_help="Target Razer Keypad model",
+        argv=argv,
+        device_override=device_override,
     )
-
-
-    app._device_override = args.device
-    app.connect("startup", on_startup)
-    app.connect("activate", on_activate)
-    return app.run([sys.argv[0]] + unknown)
 
 
 if __name__ == "__main__":

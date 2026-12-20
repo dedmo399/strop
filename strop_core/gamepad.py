@@ -53,8 +53,6 @@ GAMEPAD_BUTTON_PRESETS = [
     {"label": "Y (West)", "symbol": "BTN_WEST", "code": 308, "desc": "Y / Triangle Button"},
     {"label": "LB (Bumper)", "symbol": "BTN_TL", "code": 310, "desc": "Left Bumper (LB)"},
     {"label": "RB (Bumper)", "symbol": "BTN_TR", "code": 311, "desc": "Right Bumper (RB)"},
-    {"label": "LT (Trigger)", "symbol": "ABS_Z", "code": 2, "desc": "Left Analog Trigger (LT)"},
-    {"label": "RT (Trigger)", "symbol": "ABS_RZ", "code": 5, "desc": "Right Analog Trigger (RT)"},
     {"label": "L3 (Left Click)", "symbol": "BTN_THUMBL", "code": 317, "desc": "Left Stick Click (L3)"},
     {"label": "R3 (Right Click)", "symbol": "BTN_THUMBR", "code": 318, "desc": "Right Stick Click (R3)"},
     {"label": "Start / Menu", "symbol": "BTN_START", "code": 315, "desc": "Start / Menu Button"},
@@ -140,9 +138,9 @@ def get_dpad_button_mappings() -> Dict[str, str]:
     }
 
 
-def parse_gamepad_display_text(symbol: str) -> Optional[str]:
+def parse_gamepad_display_text(symbol: Optional[str]) -> Optional[str]:
     """Translates raw gamepad symbol into concise readable HUD/UI text."""
-    trimmed = symbol.strip()
+    trimmed = (symbol or "").strip()
     if not ("gamepad(" in trimmed or "ABS_" in trimmed or "BTN_" in trimmed):
         return None
 
@@ -163,10 +161,10 @@ def parse_gamepad_display_text(symbol: str) -> Optional[str]:
         return "LS"
     elif m_y:
         val_y = int(m_y.group(1))
-        return "LS↑" if val_y < 0 else "LS↓"
+        return "LS" if val_y == 0 else ("LS↑" if val_y < 0 else "LS↓")
     elif m_x:
         val_x = int(m_x.group(1))
-        return "LS←" if val_x < 0 else "LS→"
+        return "LS" if val_x == 0 else ("LS←" if val_x < 0 else "LS→")
 
     # Right Stick
     m_rx = re.search(r'ABS_RX\s*,\s*(-?\d+)', trimmed)
@@ -185,10 +183,10 @@ def parse_gamepad_display_text(symbol: str) -> Optional[str]:
         return "RS"
     elif m_ry:
         val_ry = int(m_ry.group(1))
-        return "RS↑" if val_ry < 0 else "RS↓"
+        return "RS" if val_ry == 0 else ("RS↑" if val_ry < 0 else "RS↓")
     elif m_rx:
         val_rx = int(m_rx.group(1))
-        return "RS←" if val_rx < 0 else "RS→"
+        return "RS" if val_rx == 0 else ("RS←" if val_rx < 0 else "RS→")
 
     # A diagonal D-pad mapping contains two button events.
     dpad = {

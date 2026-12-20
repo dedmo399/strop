@@ -481,6 +481,7 @@ class StropMacroStudioWindow(Gtk.ApplicationWindow):
 
         count = 0
         search_term = (filter_text or "").strip().lower()
+        matched_row = None
         for idx, m in enumerate(self.macros):
             title = m.get("title", "Untitled Macro")
             macro_str = m.get("macro", "")
@@ -522,9 +523,16 @@ class StropMacroStudioWindow(Gtk.ApplicationWindow):
             row.set_child(card)
             row._macro_data = m
             self.library_list_box.append(row)
+            if self.selected_macro_id and m.get("id") == self.selected_macro_id:
+                matched_row = row
             count += 1
 
         self.lbl_macro_count.set_text(f"{count} macros")
+        if matched_row is not None:
+            self.library_list_box.select_row(matched_row)
+        elif search_term and self.selected_macro_id:
+            self.selected_macro_id = None
+            self.btn_delete.set_sensitive(False)
 
     def _on_search_changed(self, entry):
         self._refresh_library_list(entry.get_text())
@@ -608,7 +616,12 @@ class StropMacroStudioWindow(Gtk.ApplicationWindow):
                 row.append(lbl_idx)
 
                 # Icon/Badge distinguishing delays vs keystrokes
-                is_delay = "ms" in step or ("s" in step and step.replace("ms", "").replace("s", "").isdigit())
+                import re
+                step_clean = step.strip()
+                is_delay = bool(
+                    re.fullmatch(r"\d+(?:\.\d+)?(?:ms|s)", step_clean, re.IGNORECASE)
+                    or re.fullmatch(r"wait\(\s*\d+(?:\.\d+)?\s*(?:ms|s)?\s*\)", step_clean, re.IGNORECASE)
+                )
                 is_mouse = "mouse" in step or "wheel" in step
                 is_hold = "key_down" in step or "hold" in step
                 is_release = "key_up" in step or "release" in step
@@ -711,14 +724,15 @@ class StropMacroStudioWindow(Gtk.ApplicationWindow):
         alert.set_default_button(0)
         alert.set_cancel_button(0)
 
+        target_id = self.selected_macro_id
+
         def on_response(dialog, result):
             try:
                 choice = dialog.choose_finish(result)
                 if choice == 1:
-                    if not delete_custom_macro(self.selected_macro_id):
+                    if not delete_custom_macro(target_id):
                         self.toast.show_message("Could not delete this macro.", icon="❌")
                         return
-                    self.macros = load_all_macros()
                     self._load_macros_and_select_first()
                     self.toast.show_message("Deleted macro from library", icon="🗑")
             except Exception:
@@ -736,16 +750,14 @@ def on_activate(app):
     win.present()
 
 
-def main():
-    app = Gtk.Application(
-        application_id="com.razer.strop",
-        flags=Gio.ApplicationFlags.NON_UNIQUE
+def main(argv=None):
+    from strop_core.studio_base import run_studio_app
+    return run_studio_app(
+        StropMacroStudioWindow,
+        description="Strop Macro Studio",
+        argv=argv,
+        accepts_device=False,
     )
-
-
-    app.connect("startup", on_startup)
-    app.connect("activate", on_activate)
-    return app.run(sys.argv)
 
 
 if __name__ == "__main__":

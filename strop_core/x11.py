@@ -53,12 +53,25 @@ def pin_window_on_top(target_title: str = "Strop HUD Overlay", x: int = 12, y: i
         x11.XFlush.restype = ctypes.c_int
         x11.XFlush.argtypes = [Display_p]
 
+        x11.XSync.restype = ctypes.c_int
+        x11.XSync.argtypes = [Display_p, ctypes.c_int]
+
+        XErrorHandler = ctypes.CFUNCTYPE(ctypes.c_int, Display_p, ctypes.c_void_p)
+        x11.XSetErrorHandler.restype = ctypes.c_void_p
+        x11.XSetErrorHandler.argtypes = [ctypes.c_void_p]
+
         x11.XCloseDisplay.restype = ctypes.c_int
         x11.XCloseDisplay.argtypes = [Display_p]
 
         display = x11.XOpenDisplay(None)
         if not display:
             return False
+
+        def _ignore_x11_error(_disp, _err_event):
+            return 0
+
+        error_handler_cb = XErrorHandler(_ignore_x11_error)
+        prev_handler = x11.XSetErrorHandler(ctypes.cast(error_handler_cb, ctypes.c_void_p))
 
         try:
             root = x11.XDefaultRootWindow(display)
@@ -173,32 +186,49 @@ def pin_window_on_top(target_title: str = "Strop HUD Overlay", x: int = 12, y: i
                 finally:
                     x11.XFree(prop)
 
-            # Fallback: traverse XQueryTree if _NET_CLIENT_LIST didn't match immediately
-            if not matched:
+            # Fallback: recursively traverse XQueryTree if _NET_CLIENT_LIST didn't match immediately
+            def search_tree(parent_win: int, depth: int = 0, max_depth: int = 3) -> bool:
+                if depth > max_depth:
+                    return False
                 root_return = Window()
                 parent_return = Window()
                 children_p = ctypes.POINTER(Window)()
                 nchildren = ctypes.c_uint()
 
                 q_status = x11.XQueryTree(
-                    display, root, ctypes.byref(root_return), ctypes.byref(parent_return),
+                    display, parent_win, ctypes.byref(root_return), ctypes.byref(parent_return),
                     ctypes.byref(children_p), ctypes.byref(nchildren)
                 )
 
                 if q_status != 0 and children_p:
                     try:
-                        for i in range(nchildren.value):
-                            c_win = children_p[i]
-                            t_low = get_window_title(c_win).lower()
-                            if target_low in t_low:
-                                apply_pin(c_win)
-                                matched = True
-                                break
+                        child_ids = [children_p[i] for i in range(nchildren.value)]
                     finally:
                         x11.XFree(children_p)
+                    for c_win in child_ids:
+                        t_low = get_window_title(c_win).lower()
+                        if target_low in t_low:
+                            apply_pin(c_win)
+                            return True
+                    if depth < max_depth:
+                        for c_win in child_ids:
+                            if search_tree(c_win, depth + 1, max_depth):
+                                return True
+                return False
+
+            if not matched:
+                matched = search_tree(root)
 
             return matched
         finally:
+            try:
+                x11.XSync(display, False)
+            except Exception:
+                pass
+            try:
+                x11.XSetErrorHandler(prev_handler)
+            except Exception:
+                pass
             x11.XCloseDisplay(display)
     except Exception:
         return False

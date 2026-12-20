@@ -34,14 +34,14 @@ class KeyState(TypedDict, total=False):
 class PresetInputItem(TypedDict, total=False):
     type: int
     code: int
-    origin_hash: str
+    origin_hash: Optional[str]
     analog_threshold: Optional[int]
 
 
 class PresetEntry(TypedDict, total=False):
     input_combination: List[PresetInputItem]
     target_uinput: str
-    output_symbol: str
+    output_symbol: Optional[str]
     output_type: Optional[int]
     output_code: Optional[int]
     name: str
@@ -54,7 +54,7 @@ class DeviceInfo(TypedDict, total=False):
     clean_name: str
     raw_name: str
     hash: str
-    path: str
+    path: Optional[str]
     archetype: str
     vendor: Optional[int]
     product: Optional[int]

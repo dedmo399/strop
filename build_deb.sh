@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -e
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 cd "$SCRIPT_DIR"
 VERSION="$(PYTHONPATH="$SCRIPT_DIR" python3 -c 'import strop_core; print(strop_core.__version__)')"
 
@@ -129,8 +129,8 @@ Section: utils
 Priority: optional
 Architecture: ${ARCH}
 Installed-Size: ${INSTALLED_SIZE}
-Maintainer: Strop Contributors
-Depends: python3, python3-gi, python3-gi-cairo, python3-evdev, python3-dasbus, gir1.2-gtk-4.0
+Maintainer: Strop Contributors <dedmo399@users.noreply.github.com>
+Depends: python3 (>= 3.12), python3-gi, python3-gi-cairo, python3-evdev, python3-dasbus, gir1.2-gtk-4.0
 Recommends: input-remapper, openrazer-meta | openrazer-daemon
 Homepage: https://github.com/dedmo399/strop
 Description: Unified Linux Peripheral Studio & HUD for Razer Hardware

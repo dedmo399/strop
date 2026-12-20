@@ -58,6 +58,11 @@ jobs:
           dpkg-deb --contents "strop_${VERSION}_all.deb" | grep -F 'usr/lib/strop/strop_core/hud.py'
           dpkg-deb --contents "strop_${VERSION}_all.deb" | grep -F 'usr/lib/strop/strop_core/dpi.py'
           dpkg-deb --contents "strop_${VERSION}_all.deb" | grep -F 'usr/share/doc/strop/CHANGELOG.md'
+          sudo apt-get install --yes "./strop_${VERSION}_all.deb"
+          python3 -c "import sys; sys.path.insert(0, '/usr/lib/strop'); import strop_core, strop_core.desktop, strop_core.tray; assert strop_core.__version__ == '${VERSION}'"
+          test -x /usr/bin/strop
+          test -x /usr/bin/strop-hud
+          test -f /usr/share/applications/com.razer.strop.desktop
 
   backend-and-gui:
     runs-on: ubuntu-26.04
@@ -104,16 +109,19 @@ jobs:
           GIT_DISCOVERY_ACROSS_FILESYSTEM: "1"
         run: |
           VERSION=$(PYTHONPATH=. python3 -c 'import strop_core; print(strop_core.__version__)')
+          grep -Eq "^pkgver=${VERSION}$" packaging/arch/PKGBUILD
+          grep -Eq "^[[:space:]]*pkgver = ${VERSION}$" packaging/arch/.SRCINFO
           git config --global --add safe.directory '*'
-          git ls-files -z > .strop-source-files
           useradd -m -s /bin/bash builder
           cp -a . /home/builder/strop
           chown -R builder:builder /home/builder/strop
-          su - builder -c "cd /home/builder/strop && ./build_arch.sh"
+          su - builder -c "git config --global --add safe.directory '*' && cd /home/builder/strop && ./build_arch.sh"
           PKG="/home/builder/strop/strop-${VERSION}-1-any.pkg.tar.zst"
-          namcap packaging/arch/PKGBUILD
+          namcap packaging/arch/PKGBUILD | tee /tmp/namcap-pkgbuild.log
+          ! grep -E ' E: ' /tmp/namcap-pkgbuild.log
           pacman -U --noconfirm "${PKG}"
-          namcap "${PKG}"
+          namcap "${PKG}" | tee /tmp/namcap-pkg.log
+          ! grep -E ' E: ' /tmp/namcap-pkg.log
           python3 -c "import sys; sys.path.insert(0, '/usr/lib/strop'); import strop_core, strop_core.x11, strop_core.presets, strop_core.lighting, strop_core.dpi; assert strop_core.__version__ == '${VERSION}'"
           test -x /usr/bin/strop
           test -x /usr/bin/strop-hud

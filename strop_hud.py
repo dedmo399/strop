@@ -25,7 +25,13 @@ script_dir = Path(__file__).resolve().parent
 if str(script_dir) not in sys.path:
     sys.path.insert(0, str(script_dir))
 
-from strop_core.desktop import pin_hud_window_on_top
+from strop_core.desktop import is_kde_wayland, pin_hud_window_on_top
+
+# Prefer X11/XWayland for reliable always-on-top overlay stacking over games on non-KDE Wayland.
+# Must be set BEFORE importing GTK/Gdk (or strop_core.theme, which imports Gtk/Gdk).
+if "GDK_BACKEND" not in os.environ and not is_kde_wayland():
+    os.environ["GDK_BACKEND"] = "x11,wayland"
+
 from strop_core.x11 import pin_window_on_top
 from strop_core.device import detect_device, device_model_name
 from strop_core.presets import (
@@ -39,16 +45,6 @@ from strop_core.logger import get_logger
 from strop_core.theme import apply_theme
 
 logger = get_logger("strop.hud")
-
-
-
-
-
-
-
-# Prefer X11/XWayland for reliable always-on-top overlay stacking over games
-if "GDK_BACKEND" not in os.environ:
-    os.environ["GDK_BACKEND"] = "x11,wayland"
 
 import gi
 gi.require_version('Gtk', '4.0')
@@ -169,21 +165,48 @@ class KeypadHUDOverlay(Gtk.ApplicationWindow):
         self._scan_and_load_presets()
 
 
-        # Schedule always-on-top & upper-left pin right after display mapping
-        GLib.timeout_add(150, self._apply_on_top_and_position)
+        # Schedule always-on-top & upper-left pin on window map (with fallback retry)
+        self._pin_timer_id = None
+        self._pin_attempts = 0
+        self.connect("map", self._on_window_mapped)
+
+    def _on_window_mapped(self, _window):
+        self._pin_attempts = 0
+        self._schedule_pin(50)
+
+    def _schedule_pin(self, delay_ms: int = 150):
+        if getattr(self, "_destroyed", False):
+            return
+        if self._pin_timer_id is not None:
+            try:
+                GLib.source_remove(self._pin_timer_id)
+            except Exception:
+                pass
+            self._pin_timer_id = None
+        self._pin_timer_id = GLib.timeout_add(delay_ms, self._apply_on_top_and_position)
 
     def _on_window_destroyed(self, _window):
         self._destroyed = True
+        if getattr(self, "_pin_timer_id", None) is not None:
+            try:
+                GLib.source_remove(self._pin_timer_id)
+            except Exception:
+                pass
+            self._pin_timer_id = None
 
     def _apply_on_top_and_position(self):
+        self._pin_timer_id = None
         if getattr(self, "_destroyed", False):
             return False
-        pin_hud_window_on_top(
+        pinned = pin_hud_window_on_top(
             self.get_title() or "Strop — Keypad HUD Overlay",
             x=12,
             y=12,
             x11_pin_fn=pin_window_on_top,
         )
+        if not pinned and getattr(self, "_pin_attempts", 0) < 2:
+            self._pin_attempts = getattr(self, "_pin_attempts", 0) + 1
+            self._pin_timer_id = GLib.timeout_add(150, self._apply_on_top_and_position)
         return False  # Run once
 
 
@@ -739,7 +762,8 @@ class HUDApplication(Gtk.Application):
             self.window.connect("close-request", self._close)
         self.window.present()
         if not was_created:
-            GLib.timeout_add(150, self.window._apply_on_top_and_position)
+            self.window._pin_attempts = 0
+            self.window._schedule_pin(150)
         self.visible_action.set_state(GLib.Variant("b", True))
 
     def _visibility_changed(self, window, param):

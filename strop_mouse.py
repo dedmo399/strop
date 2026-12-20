@@ -397,6 +397,12 @@ class RazerMouseStudioWindow(BaseStudioWindow):
             or side_plate_for_archetype(self.archetype)
         )
         focused_plate = self._focus_detected_side_plate(detected_plate, focus_widget=True)
+        if hasattr(self, "sensor_caps") and hasattr(self, "sensor_settings"):
+            dev_name = self.detected_device.get("name", self.default_device_name)
+            pid = self.detected_device.get("product")
+            self.sensor_caps = get_dpi_engine().discover_capabilities(dev_name, pid=pid)
+            self.sensor_settings = load_mouse_settings(dev_name, self.sensor_caps)
+            self._sync_sensor_widgets_from_state()
         if hasattr(self, "_update_device_badge"):
             self._update_device_badge()
         meta = SIDE_PLATE_METADATA.get(focused_plate, SIDE_PLATE_METADATA[SIDE_PLATE_FPS_2])
@@ -639,6 +645,12 @@ class RazerMouseStudioWindow(BaseStudioWindow):
             if hasattr(self, "chk_link_xy"):
                 self.chk_link_xy.set_active(self.sensor_settings.linked_xy)
             if hasattr(self, "dropdown_poll_rate") and hasattr(self, "poll_rates_list"):
+                new_rates = list(self.sensor_caps.supported_poll_rates or self.poll_rates_list)
+                if new_rates != self.poll_rates_list:
+                    self.poll_rates_list = new_rates
+                    self.dropdown_poll_rate.set_model(
+                        Gtk.StringList.new([f"{r} Hz" for r in self.poll_rates_list])
+                    )
                 if self.sensor_settings.poll_rate in self.poll_rates_list:
                     self.dropdown_poll_rate.set_selected(
                         self.poll_rates_list.index(self.sensor_settings.poll_rate)
@@ -742,15 +754,21 @@ class RazerMouseStudioWindow(BaseStudioWindow):
         self.sensor_settings.stages[idx - 1] = (dx, dy)
         dev_name = self.detected_device.get("name", self.default_device_name)
         save_mouse_settings(dev_name, self.sensor_settings)
+        hw_ok = True
         if self.sensor_caps.available and self.sensor_caps.has_dpi_stages:
-            get_dpi_engine().apply_dpi_stages(
+            hw_ok = bool(get_dpi_engine().apply_dpi_stages(
                 dev_name, idx, self.sensor_settings.stages, pid=self.detected_device.get("product")
-            )
+            ))
         self._refresh_stage_buttons()
         if hasattr(self, "toast"):
-            self.toast.show_message(
-                f"Saved Stage {idx} as {self._format_dpi_pair(dx, dy)} DPI", icon="💾"
-            )
+            if hw_ok:
+                self.toast.show_message(
+                    f"Saved Stage {idx} as {self._format_dpi_pair(dx, dy)} DPI", icon="💾"
+                )
+            else:
+                self.toast.show_message(
+                    f"Saved Stage {idx} locally, but failed to write stages to hardware", icon="⚠️"
+                )
 
     def _on_reset_stages_clicked(self, _widget):
         self.sensor_settings.stages = [
@@ -835,21 +853,15 @@ def on_activate(app):
     win.present()
 
 
-def main():
-    import argparse
-    parser = argparse.ArgumentParser(description="Strop Mouse Remap Studio")
-    parser.add_argument("--device", "-d", type=str, default=None, help="Target Razer Mouse model")
-    args, unknown = parser.parse_known_args()
-
-    app = Gtk.Application(
-        application_id="com.razer.strop",
-        flags=Gio.ApplicationFlags.NON_UNIQUE
+def main(argv=None, device_override=None):
+    from strop_core.studio_base import run_studio_app
+    return run_studio_app(
+        RazerMouseStudioWindow,
+        description="Strop Mouse Remap Studio",
+        device_help="Target Razer Mouse model",
+        argv=argv,
+        device_override=device_override,
     )
-
-    app._device_override = args.device
-    app.connect("startup", on_startup)
-    app.connect("activate", on_activate)
-    return app.run([sys.argv[0]] + unknown)
 
 
 if __name__ == "__main__":

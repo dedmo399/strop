@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 cd "$SCRIPT_DIR"
 VERSION="$(PYTHONPATH="$SCRIPT_DIR" python3 -c 'import strop_core; print(strop_core.__version__)')"
 
@@ -17,11 +17,11 @@ ARCH_IMAGE="${STROP_ARCH_IMAGE:-archlinux:base-devel}"
 rm -rf "${BUILD_DIR}"
 mkdir -p "${BUILD_DIR}"
 
-if [ -f "${SCRIPT_DIR}/.strop-source-files" ]; then
-    cp "${SCRIPT_DIR}/.strop-source-files" "$SOURCE_MANIFEST"
-elif command -v git >/dev/null 2>&1 && \
+if command -v git >/dev/null 2>&1 && \
     [ "$(GIT_DISCOVERY_ACROSS_FILESYSTEM=1 git rev-parse --show-toplevel 2>/dev/null || true)" = "$SCRIPT_DIR" ]; then
     GIT_DISCOVERY_ACROSS_FILESYSTEM=1 git ls-files -z > "$SOURCE_MANIFEST"
+elif [ -f "${SCRIPT_DIR}/.strop-source-files" ]; then
+    cp "${SCRIPT_DIR}/.strop-source-files" "$SOURCE_MANIFEST"
 else
     echo "Cannot identify source files: use a Git checkout or a Strop source release." >&2
     exit 1
@@ -46,7 +46,7 @@ echo "Building Arch/CachyOS package (${PKG_NAME} ${VERSION}-${PKGREL}, arch=any)
 if command -v makepkg >/dev/null 2>&1; then
     (
         cd "${BUILD_DIR}"
-        makepkg -f --nodeps --clean
+        PKGDEST="${BUILD_DIR}" SRCDEST="${BUILD_DIR}" makepkg -f --nodeps --clean
     )
 elif command -v docker >/dev/null 2>&1 || command -v podman >/dev/null 2>&1; then
     CONTAINER_RT="docker"
@@ -61,12 +61,13 @@ elif command -v docker >/dev/null 2>&1 || command -v podman >/dev/null 2>&1; the
         "${ARCH_IMAGE}" \
         bash -euo pipefail -c '
             if ! command -v python >/dev/null 2>&1; then
-                pacman -Sy --noconfirm --needed python
+                pacman -Syu --noconfirm --needed python
             fi
-            useradd -m -s /bin/bash builder
+            id -u builder >/dev/null 2>&1 || useradd -m -s /bin/bash builder
+            rm -rf /home/builder/work
             cp -a /work /home/builder/work
             chown -R builder:builder /home/builder/work
-            su - builder -c "cd /home/builder/work && makepkg -f --nodeps --clean"
+            su - builder -c "cd /home/builder/work && PKGDEST=/home/builder/work SRCDEST=/home/builder/work makepkg -f --nodeps --clean"
             cp -f /home/builder/work/strop-*.pkg.tar.* /work/
             chown "${HOST_UID}:${HOST_GID}" /work/strop-*.pkg.tar.*
         '

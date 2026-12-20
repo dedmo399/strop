@@ -17,12 +17,30 @@ def hud_application_id(device_name):
     return "com.razer.strop.hud.d" + hashlib.sha256(name.encode()).hexdigest()[:24]
 
 
+def spawn_reaped_process(command):
+    """Spawn a subprocess and register a GLib child watch so exited children are reaped."""
+    proc = subprocess.Popen(command)
+    try:
+        from gi.repository import GLib
+
+        def _reap(_pid, _status, p=proc):
+            try:
+                p.poll()
+            except Exception:
+                pass
+
+        GLib.child_watch_add(GLib.PRIORITY_DEFAULT_IDLE, proc.pid, _reap)
+    except Exception:
+        pass
+    return proc
+
+
 def launch_hud(device_name=None):
     script = Path(__file__).resolve().parent.parent / "strop_hud.py"
     command = [sys.executable, str(script)]
     if device_name:
         command.extend(["--device", device_name])
-    return subprocess.Popen(command)
+    return spawn_reaped_process(command)
 
 
 def format_output(output):
@@ -85,7 +103,12 @@ class HUDClient:
     def _vanished(self, connection, name):
         if self.running:
             self.owned = False
-            self.process = None
+            if self.process is not None:
+                try:
+                    self.process.poll()
+                except Exception:
+                    pass
+                self.process = None
         self.group = None
         self.connection = None
         self.running = self.visible = False

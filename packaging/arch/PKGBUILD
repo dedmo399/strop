@@ -1,6 +1,6 @@
 # Maintainer: Strop Contributors
 pkgname=strop
-pkgver=1.3.2
+pkgver=1.3.3
 pkgrel=1
 pkgdesc='Unified Linux Peripheral Studio & HUD for Razer Hardware'
 arch=('any')
@@ -95,4 +95,6 @@ BIN_EOF
   if [ -d "${src_root}/docs" ]; then
     cp -a "${src_root}/docs" "${pkgdir}/usr/share/doc/${pkgname}/"
   fi
+  find "${pkgdir}/usr/lib/strop" "${pkgdir}/usr/share/doc/${pkgname}" -type d -exec chmod 755 {} +
+  find "${pkgdir}/usr/lib/strop" "${pkgdir}/usr/share/doc/${pkgname}" -type f -exec chmod 644 {} +
 }

@@ -1370,12 +1370,31 @@ class BaseStudioWindow(Gtk.ApplicationWindow):
         filters.append(json_filter)
         file_dialog.set_filters(filters)
 
+        def _is_dialog_dismissed(err: Exception) -> bool:
+            if not isinstance(err, GLib.Error):
+                return False
+            try:
+                if err.matches(Gtk.DialogError.quark(), Gtk.DialogError.DISMISSED):
+                    return True
+            except Exception:
+                pass
+            try:
+                if err.matches(Gio.io_error_quark(), Gio.IOErrorEnum.CANCELLED):
+                    return True
+            except Exception:
+                pass
+            return False
+
         def on_open_response(dialog, result):
+            if getattr(self, "_destroyed", False):
+                return
             try:
                 gfile = dialog.open_finish(result)
                 if not gfile:
                     return
                 load_path = gfile.get_path()
+                if not load_path:
+                    return
                 matched, total = self._load_preset_file_data(load_path)
                 message = "Preset Loaded" if matched == total else "Preset Partially Loaded"
                 alert = Gtk.AlertDialog(
@@ -1384,6 +1403,8 @@ class BaseStudioWindow(Gtk.ApplicationWindow):
                 )
                 alert.show(self)
             except Exception as e:
+                if _is_dialog_dismissed(e):
+                    return
                 alert = Gtk.AlertDialog(message="Load Error", detail=str(e))
                 alert.show(self)
 
@@ -1418,11 +1439,15 @@ class BaseStudioWindow(Gtk.ApplicationWindow):
         file_dialog.set_initial_name(f"{preset_name.replace(' ', '-')}-cheatsheet.md")
 
         def on_md_save_response(dialog, result):
+            if getattr(self, "_destroyed", False):
+                return
             try:
                 gfile = dialog.save_finish(result)
                 if not gfile:
                     return
                 save_path = gfile.get_path()
+                if not save_path:
+                    return
                 with open(save_path, "w", encoding="utf-8") as f:
                     f.write(md)
 
@@ -1432,7 +1457,65 @@ class BaseStudioWindow(Gtk.ApplicationWindow):
                 )
                 alert.show(self)
             except Exception as e:
+                if isinstance(e, GLib.Error):
+                    try:
+                        if e.matches(Gtk.DialogError.quark(), Gtk.DialogError.DISMISSED):
+                            return
+                    except Exception:
+                        pass
+                    try:
+                        if e.matches(Gio.io_error_quark(), Gio.IOErrorEnum.CANCELLED):
+                            return
+                    except Exception:
+                        pass
                 alert = Gtk.AlertDialog(message="Export Error", detail=str(e))
                 alert.show(self)
 
         file_dialog.save(self, None, on_md_save_response)
+
+
+def run_studio_app(
+    window_cls,
+    description: str,
+    device_help: Optional[str] = None,
+    argv: Optional[List[str]] = None,
+    device_override: Optional[str] = None,
+    accepts_device: bool = True,
+) -> int:
+    """Shared Gtk.Application entrypoint for Strop studio windows."""
+    import argparse
+    from strop_core.theme import apply_theme
+
+    unknown: List[str] = []
+    chosen_device = device_override
+    if accepts_device:
+        parser = argparse.ArgumentParser(description=description)
+        parser.add_argument(
+            "--device", "-d", type=str, default=None,
+            help=device_help or "Target Razer device model",
+        )
+        args, unknown = parser.parse_known_args(argv)
+        if chosen_device is None:
+            chosen_device = args.device
+    elif argv is not None:
+        unknown = list(argv)
+
+    app = Gtk.Application(
+        application_id="com.razer.strop",
+        flags=Gio.ApplicationFlags.NON_UNIQUE,
+    )
+    app._device_override = chosen_device
+
+    def _on_startup(_app):
+        apply_theme()
+
+    def _on_activate(_app):
+        if accepts_device:
+            win = window_cls(_app, device_override=getattr(_app, "_device_override", None))
+        else:
+            win = window_cls(_app)
+        win.present()
+
+    app.connect("startup", _on_startup)
+    app.connect("activate", _on_activate)
+    return app.run([sys.argv[0]] + unknown)
