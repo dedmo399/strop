@@ -23,7 +23,7 @@ optdepends=(
   'python-openrazer: Python client bindings for OpenRazer hardware control'
 )
 source=("${pkgname}_${pkgver}.tar.gz::https://github.com/dedmo399/strop/releases/download/v${pkgver}/${pkgname}_${pkgver}.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('d265940082bc720c45bd98dbc741e92d1365c0230204e335fe117291263260c7')
 
 package() {
   local src_root="${srcdir}"

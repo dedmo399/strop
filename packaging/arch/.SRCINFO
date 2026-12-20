@@ -18,6 +18,6 @@ pkgbase = strop
 	optdepends = openrazer-daemon: Razer hardware RGB lighting, DPI, and polling rate control
 	optdepends = python-openrazer: Python client bindings for OpenRazer hardware control
 	source = strop_1.3.3.tar.gz::https://github.com/dedmo399/strop/releases/download/v1.3.3/strop_1.3.3.tar.gz
-	sha256sums = SKIP
+	sha256sums = d265940082bc720c45bd98dbc741e92d1365c0230204e335fe117291263260c7
 
 pkgname = strop
